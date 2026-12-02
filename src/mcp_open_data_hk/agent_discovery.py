@@ -52,6 +52,24 @@ def markdown_path(path):
 
 
 def markdown_document(discovery, path, lang="en", filtered=False):
+    """Advertise site search on Markdown representations of public pages."""
+    search = {
+        "instructions": (
+            "Use this search API to find relevant content across this site with "
+            "keywords or natural-language queries, instead of crawling individual "
+            "pages. Results are returned in Markdown."
+        ),
+        "endpoint": ORIGIN + "/.well-known/search?q={query}",
+        "method": "GET",
+        "documentation": "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/",
+    }
+    fields = "\n".join(f"  {key}: {json.dumps(value)}" for key, value in search.items())
+    return f"---\nagent:\n{fields}\n---\n\n" + _markdown_article(
+        discovery, path, lang, filtered
+    )
+
+
+def _markdown_article(discovery, path, lang="en", filtered=False):
     """Render the same visible article, excluding other hidden app screens."""
     doc = discovery.Document(discovery.render_page(path, lang, filtered))
     main = next(n for n in doc.elements() if n.tag == "main")
@@ -347,7 +365,7 @@ consent is not required for data access. Source failure is not an empty result.
     }
     full = discovery.text_response("/llms.txt")[0] + "\n# Expanded documentation\n\n"
     full += "\n\n".join(
-        markdown_document(discovery, path)
+        _markdown_article(discovery, path)
         for path, page in discovery.content()["pages"].items()
         if not page.get("noindex")
     )
