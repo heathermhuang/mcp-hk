@@ -54,12 +54,22 @@ def test_negotiation_respects_explicit_media_ranges_and_quality(app, accept, mar
 def test_markdown_preserves_selected_locale_and_excludes_hidden_app_screens(app):
     client = TestClient(app)
     home = client.get("/", headers={"Accept": "text/markdown"})
+    front_matter = home.text.split("\n---\n", 1)[0]
+    assert front_matter.startswith("---\nagent:\n")
+    assert '  endpoint: "https://mcp.hk/.well-known/search?q={query}"' in front_matter
+    assert '  method: "GET"' in front_matter
+    assert '  instructions: "Use this search API' in front_matter
+    assert (
+        '  documentation: "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/"'
+        in front_matter
+    )
     assert "Canonical: https://mcp.hk/" in home.text
     assert discovery.content()["faq"]["en"][0][0] in home.text
     assert (
         '[mcp_servers."mcp.hk"]' not in home.text
     )  # Hidden Connect panel is not homepage content.
     connect = client.get("/connect.md?lang=zh-Hant")
+    assert connect.text.startswith(front_matter + "\n---\n")
     assert connect.headers["content-language"] == "zh-Hant"
     assert connect.headers["x-robots-tag"] == "noindex, follow"
     assert (
@@ -112,10 +122,9 @@ def test_public_catalogs_and_skill_integrity_do_not_advertise_fake_auth(app):
     assert client.get("/.well-known/oauth-protected-resource").status_code == 404
     assert client.get("/__ops/status").status_code == 404
     assert "Expanded documentation" in client.get("/llms.txt").text
-    assert (
-        "Canonical: https://mcp.hk/guides/hong-kong-open-data-api"
-        in client.get("/llms-full.txt").text
-    )
+    llms_full = client.get("/llms-full.txt").text
+    assert "Canonical: https://mcp.hk/guides/hong-kong-open-data-api" in llms_full
+    assert "\n---\nagent:\n" not in llms_full
 
 
 @pytest.mark.asyncio

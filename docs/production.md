@@ -22,6 +22,12 @@ owner-only `.ops-secrets.json` file and the Worker secret binding; never place i
 in a URL, image layer, repository, connection example or log. The container receives
 it at runtime. Public data clients do not need this secret or any server API key.
 
+The `mcp.hk` zone's Cloudflare Search for Agents setting serves
+`GET /.well-known/search?q={query}` and injects the search metadata into HTML.
+MCP.HK adds the same discovery fields to its own Markdown page representations.
+After changing search configuration, verify the endpoint against live public
+pages in both languages and check discovery in HTML and Markdown.
+
 The initial seed is a SQLite backup-API copy plus retained content-addressed source
 captures, packed as a tar.gz with SHA256. `scripts/prepare_seed.py` restore-tests it
 before upload. From the repository root:
