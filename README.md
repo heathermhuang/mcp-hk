@@ -1,8 +1,11 @@
 # mcp.hk — Hong Kong. One connection.
 
-Open-source Hong Kong public data over **MCP and HTTP**, extending
+MCP.HK is an independent open-source Hong Kong public data explorer,
+HTTP API, and MCP server covering government and independent sources.
+
+MCP.HK began as a fork of
 [mcp-open-data-hk](https://github.com/mcp-open-data-hk/mcp-open-data-hk).
-The upstream MIT licence and author attribution are preserved.
+The original MIT licence and copyright notice are preserved in [LICENSE](LICENSE).
 
 Public data exploration: [/playground](https://mcp.hk/playground) provides bilingual source choices, visual exact filters, page-scoped views and bounded evidence downloads. See [the workspace guide](docs/data-playground.md) for capabilities and source limits.
 
