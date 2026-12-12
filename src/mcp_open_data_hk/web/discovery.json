@@ -728,6 +728,27 @@
             ]
           },
           {
+            "heading": "Return to the publisher when a record preview stops",
+            "paragraphs": [
+              "On 12 December 2026, the Rating and Valuation Department commercial stock CSV still appeared in the catalogue, while its records endpoint returned HTTP 409 with SCHEMA_DRIFT. The source fields or types no longer matched the last accepted version. Check the current file at the original publisher before relying on the preview.",
+              "The year-end 2025 file contains 18 district rows, three regional subtotals and one overall total. The district rows sum to 11,882,600 m² of commercial stock. Summing all 22 records counts the same stock three times."
+            ],
+            "links": [
+              [
+                "Resource metadata",
+                "/api/v1/resources/31a41ad507589a7cd8ded1db4cafee5b"
+              ],
+              [
+                "Original RVD English CSV",
+                "https://www.rvd.gov.hk/datagovhk/Com_Stock_Completions_and_Vacancy_by_District_Eng.csv"
+              ],
+              [
+                "Reproduce the district and subtotal check",
+                "https://spreadsheettoapp.ai/case-studies/hong-kong-commercial-stock#source-audit"
+              ]
+            ]
+          },
+          {
             "heading": "A citation and the next action",
             "paragraphs": [
               "Citation example (captured 25 October 2026): “Hong Kong Observatory, Current Weather Report, 25 October 2026 10:02 HKT, accessed through mcp.hk.” The bulletin date and service-read time are separate. An archive does not verify current registration. Preview available: read a bounded page. Settings needed: choose inputs first. Temporarily unavailable: follow retry guidance. Source link only: visit the publisher."
@@ -853,6 +874,27 @@
               [
                 "軟件及數據條款",
                 "/terms"
+              ]
+            ]
+          },
+          {
+            "heading": "紀錄預覽停止時，回到原始發布者",
+            "paragraphs": [
+              "2026 年 12 月 12 日，差餉物業估價署的私人商業樓宇存量 CSV 仍可在目錄找到，但紀錄端點傳回 HTTP 409，錯誤代碼為 SCHEMA_DRIFT。來源欄位或類型與上次接納的版本不同。依賴預覽前，請先到原始發布者核對現行檔案。",
+              "2025 年年底的檔案包含 18 筆分區資料、三筆區域小計及一筆全港總計。各區私人商業樓宇存量合計 11,882,600 平方米。若將全部 22 筆資料加總，便會把同一批存量計算三次。"
+            ],
+            "links": [
+              [
+                "資源描述資料",
+                "/api/v1/resources/31a41ad507589a7cd8ded1db4cafee5b"
+              ],
+              [
+                "差餉物業估價署原始繁體中文 CSV",
+                "https://www.rvd.gov.hk/datagovhk/Com_Stock_Completions_and_Vacancy_by_District_Chi.csv"
+              ],
+              [
+                "重做分區與小計核對",
+                "https://spreadsheettoapp.ai/case-studies/hong-kong-commercial-stock#source-audit"
               ]
             ]
           },
