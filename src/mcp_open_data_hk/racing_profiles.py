@@ -134,6 +134,8 @@ class Profiles:
                 for race in json.loads(row["payload"])["races"]:
                     for result in race["results"]:
                         for kind in ("horse", "jockey", "trainer"):
+                            if kind == "jockey" and result[kind] is None:
+                                continue
                             source_id = result[kind]["sourceId"]
                             try:
                                 profile_url(kind, source_id)

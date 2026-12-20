@@ -488,3 +488,97 @@ def test_hold_inspection_cannot_exceed_shared_daily_allowance(model):
         assert (
             c.execute("SELECT count(*) AS n FROM hkex_daily.runs").fetchone()["n"] == 1
         )
+
+
+def inspected_legacy_hold(c):
+    from mcp_open_data_hk.curated.hkex_daily.inspection import PATH, ORIGINAL_SHA
+
+    held_inspection_fixture(c)
+    c.execute(
+        "INSERT INTO hkex_daily.runs(id,provenance,state,code) VALUES('inspection','manual','technical_complete',%s)",
+        ("LEGACY_INSPECTION:" + "a" * 64,),
+    )
+    c.execute(
+        "INSERT INTO hkex_daily.requests(id,run_id,path,state,status,received_bytes,reserved_bytes,sha256) VALUES(144,'inspection',%s,'received',302,159,409600,%s)",
+        (PATH, ORIGINAL_SHA),
+    )
+    c.execute("SELECT setval('hkex_daily.requests_id_seq',144,true)")
+    return {"ledger_id": 144, "approval_sha": "b" * 64}
+
+
+def test_approved_summary_recovery_only_reads_menu_and_four_current_reports(
+    model, tmp_path
+):
+    from mcp_open_data_hk.curated.hkex_daily.inspection import PATH
+
+    with store.writer(model["owner"]) as c:
+        review = inspected_legacy_hold(c)
+    source = Source()
+    result = collect(
+        model["owner"], transport=source, today=DAY, lookback=1, summary_review=review
+    )
+    assert result["state"] == "staged"
+    assert len(source.calls) == 5 and all(
+        path.startswith("/di/summary/") for path, _ in source.calls
+    )
+    with store.writer(model["owner"]) as c:
+        with pytest.raises(ValueError, match="SOURCE_ROUTE_NOT_ALLOWED"):
+            store.reserve(c, "original", PATH)
+        assert (
+            c.execute("SELECT accepted_version FROM hkex_daily.control").fetchone()[
+                "accepted_version"
+            ]
+            is None
+        )
+        assert (
+            c.execute("SELECT count(*) AS n FROM hkex_daily.requests").fetchone()["n"]
+            == 7
+        )
+    qualify(model, result, tmp_path)
+
+
+@pytest.mark.parametrize("status", [302, 403, 429, 503])
+def test_summary_recovery_stops_on_first_denial_and_cannot_repeat(model, status):
+    with store.writer(model["owner"]) as c:
+        review = inspected_legacy_hold(c)
+    source = Source(denied=status)
+    r = collect(
+        model["owner"], transport=source, today=DAY, lookback=1, summary_review=review
+    )
+    assert r["state"] == "failed" and len(source.calls) == 1
+    assert intake(model, source)["code"] == "SOURCE_HOLD"
+    with pytest.raises(ValueError):
+        collect(
+            model["owner"],
+            transport=source,
+            today=DAY,
+            lookback=1,
+            summary_review=review,
+        )
+    assert len(source.calls) == 1
+
+
+def test_unrelated_or_unknown_source_hold_cannot_be_scoped(model):
+    with store.writer(model["owner"]) as c:
+        review = inspected_legacy_hold(c)
+        c.execute(
+            "UPDATE hkex_daily.requests SET path='/di/summary/NSMSumMenu.htm' WHERE id=142"
+        )
+    source = Source()
+    with pytest.raises(ValueError, match="UNQUALIFIED_LEGACY_HOLD"):
+        collect(
+            model["owner"],
+            transport=source,
+            today=DAY,
+            lookback=1,
+            summary_review=review,
+        )
+    with pytest.raises(ValueError, match="INVALID_SUMMARY_REVIEW_SCOPE"):
+        collect(
+            model["owner"],
+            transport=source,
+            today=DAY,
+            lookback=7,
+            summary_review=review,
+        )
+    assert not source.calls

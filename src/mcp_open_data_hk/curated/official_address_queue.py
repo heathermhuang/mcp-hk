@@ -42,12 +42,42 @@ def targets(conn, limit, at=None):
         "initial": "NOT priority AND last_success IS NULL AND last_attempt IS NULL",
         "retry": "NOT priority AND last_success IS NULL AND last_attempt IS NOT NULL",
     }
+    # Repeated truncated 400s are unresolved, never authoritative no-matches.
+    # Probe a given recurring template only once per registry scope per batch.
+    # The oldest due entity rotates after the normal seven-day cooldown.
+    repeated = conn.execute(
+        """
+        WITH recent AS (
+          SELECT c.entity_id, c.receipt, c.outcome,
+                 row_number() OVER(PARTITION BY c.entity_id ORDER BY c.checked_at DESC,c.job_id DESC) AS position
+            FROM curated.official_address_checks c
+            JOIN curated.official_address_queue q USING(entity_id)
+           WHERE q.outcome='SOURCE_HTTP_400' AND q.last_success IS NULL
+             AND NOT q.priority AND q.next_due<=%s
+        ), identical AS (
+          SELECT entity_id,min(receipt->>'sha256') AS fingerprint
+            FROM recent WHERE position<=2
+             AND outcome='SOURCE_HTTP_400' AND receipt->>'bodyTruncated'='true'
+             AND receipt->>'bytes'='4096' AND receipt->>'sha256' ~ '^[0-9a-f]{64}$'
+           GROUP BY entity_id HAVING count(*)=2 AND count(DISTINCT receipt->>'sha256')=1
+        )
+        SELECT entity_id FROM (
+          SELECT entity_id,row_number() OVER(
+            PARTITION BY split_part(entity_id,':',2),fingerprint
+            ORDER BY last_attempt NULLS FIRST,next_due,entity_id
+          ) AS probe FROM identical JOIN curated.official_address_queue USING(entity_id)
+        ) t WHERE probe>1
+        """,
+        (at,),
+    ).fetchall()
+    skip = [r["entity_id"] for r in repeated]
     cohorts = {
         name: conn.execute(
             "SELECT entity_id FROM curated.official_address_queue WHERE next_due<=%s AND "
             + clause
+            + (" AND entity_id<>ALL(%s::text[])" if name == "retry" else "")
             + " ORDER BY last_attempt NULLS FIRST,next_due,entity_id LIMIT %s",
-            (at, limit),
+            (at, skip, limit) if name == "retry" else (at, limit),
         ).fetchall()
         for name, clause in clauses.items()
     }

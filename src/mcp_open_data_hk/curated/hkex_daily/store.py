@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import re
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
 
@@ -75,6 +76,65 @@ def writer(dsn):
             c.execute("SELECT pg_advisory_unlock(%s)", (LOCK,))
 
 
+SUMMARY_PATH = re.compile(r"/di/summary/(?:NSMSumMenu\.htm|DSM[0-9]{8}C[1-4]\.htm)")
+
+
+def start_summary_recovery(c, ledger_id, approval_sha):
+    """Bind one manual recovery to an unchanged, inspected legacy-only hold."""
+    from .inspection import ORIGINAL_LEDGER, ORIGINAL_SHA, PATH
+
+    if (
+        type(ledger_id) is not int
+        or ledger_id <= ORIGINAL_LEDGER
+        or not re.fullmatch("[a-f0-9]{64}", approval_sha)
+    ):
+        raise ValueError("SUMMARY_REVIEW_APPROVAL_REQUIRED")
+    run = "summary-review-" + str(ledger_id)
+    with c.transaction():
+        state = c.execute(
+            "SELECT * FROM hkex_daily.control WHERE singleton FOR UPDATE"
+        ).fetchone()
+        if (
+            state["hold_code"] != "SOURCE_ACCESS_HOLD"
+            or state["hold_until"] is not None
+        ):
+            raise ValueError("EXPECTED_LEGACY_HOLD")
+        evidence = c.execute(
+            "SELECT r.id,r.state,r.status,r.path,r.sha256,r.received_bytes,h.code,h.state AS run_state FROM hkex_daily.requests r JOIN hkex_daily.runs h ON r.run_id=h.id WHERE r.id>=%s ORDER BY r.id",
+            (ORIGINAL_LEDGER,),
+        ).fetchall()
+        if (
+            not evidence
+            or evidence[0]["id"] != ORIGINAL_LEDGER
+            or evidence[-1]["id"] != ledger_id
+            or any(
+                row["path"] != PATH
+                or row["state"] != "received"
+                or row["status"] != 302
+                or row["received_bytes"] != 159
+                or row["sha256"] != ORIGINAL_SHA
+                for row in evidence
+            )
+            or any(
+                row["run_state"] != "technical_complete"
+                or not (row["code"] or "").startswith("LEGACY_INSPECTION:")
+                for row in evidence[1:]
+            )
+        ):
+            raise ValueError("UNQUALIFIED_LEGACY_HOLD")
+        if c.execute(
+            "SELECT 1 FROM hkex_daily.requests WHERE state='unknown'"
+        ).fetchone():
+            raise ValueError("SOURCE_REQUEST_RECONCILIATION_REQUIRED")
+        if c.execute("SELECT 1 FROM hkex_daily.runs WHERE id=%s", (run,)).fetchone():
+            raise ValueError("SUMMARY_REVIEW_ALREADY_CLAIMED")
+        c.execute(
+            "INSERT INTO hkex_daily.runs(id,scheduled_for,provenance,state,code) VALUES(%s,now(),'manual','running',%s)",
+            (run, "SUMMARY_ONLY:" + approval_sha),
+        )
+    return run
+
+
 def reserve(c, run, path):
     with c.transaction():
         control = c.execute(
@@ -84,7 +144,20 @@ def reserve(c, run, path):
         if control["hold_code"] and (
             control["hold_until"] is None or control["hold_until"] > now
         ):
-            raise ValueError("SOURCE_HOLD")
+            # A single approved manual run may request only the menu and the
+            # four current reports. The hold remains until all four validate.
+            if (
+                control["hold_code"] != "SOURCE_ACCESS_HOLD"
+                or control["hold_until"] is not None
+                or not run.startswith("summary-review-")
+                or not c.execute(
+                    "SELECT 1 FROM hkex_daily.runs WHERE id=%s AND provenance='manual' AND state='running' AND code LIKE 'SUMMARY_ONLY:%%'",
+                    (run,),
+                ).fetchone()
+            ):
+                raise ValueError("SOURCE_HOLD")
+        if not SUMMARY_PATH.fullmatch(path):
+            raise ValueError("SOURCE_ROUTE_NOT_ALLOWED")
         if c.execute(
             "SELECT 1 FROM hkex_daily.requests WHERE state='unknown' LIMIT 1"
         ).fetchone():
@@ -99,7 +172,8 @@ def reserve(c, run, path):
             (run, run, run),
         ).fetchone()
         if (
-            budgets["run_reads"] >= READS_RUN
+            budgets["run_reads"]
+            >= (5 if run.startswith("summary-review-") else READS_RUN)
             or budgets["day_reads"] >= READS_DAY
             or budgets["run_bytes"] + MAX_BODY > BYTES_RUN
             or budgets["day_bytes"] + MAX_BODY > BYTES_DAY

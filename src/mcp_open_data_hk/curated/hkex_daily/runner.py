@@ -22,7 +22,7 @@ from .parser import (
     TRANSFORM,
 )
 
-PATH = re.compile(r"/di/summary/(?:NSMSumMenu\.htm|DSM[0-9]{8}C[1-4]\.htm)")
+PATH = store.SUMMARY_PATH
 
 
 class Transport:
@@ -112,6 +112,7 @@ def collect(
     provenance="manual",
     today=None,
     lookback=7,
+    summary_review=None,
 ):
     if provenance not in {"manual", "timer"} or not 1 <= lookback <= 7:
         raise ValueError("INVALID_JOB_SCOPE")
@@ -126,16 +127,27 @@ def collect(
             ).fetchone()
             if pending:
                 return {"state": "pending_recovery", "version": pending["version"]}
-            c.execute(
-                "INSERT INTO hkex_daily.runs(id,scheduled_for,provenance) VALUES(%s,%s,%s)",
-                (run, scheduled_for, provenance),
-            )
+            if summary_review is not None:
+                if provenance != "manual" or lookback != 1:
+                    raise ValueError("INVALID_SUMMARY_REVIEW_SCOPE")
+                run = store.start_summary_recovery(c, **summary_review)
+            else:
+                c.execute(
+                    "INSERT INTO hkex_daily.runs(id,scheduled_for,provenance) VALUES(%s,%s,%s)",
+                    (run, scheduled_for, provenance),
+                )
             try:
                 deadline = time.monotonic() + 600
                 status, body, _ = fetch(c, run, MENU, transport, deadline)
                 if status != 200:
                     raise ValueError("SUMMARY_MENU_UNAVAILABLE")
                 latest = parse_menu(body)
+                if summary_review:
+                    current = c.execute(
+                        "SELECT latest_source_date FROM hkex_daily.control WHERE singleton"
+                    ).fetchone()["latest_source_date"]
+                    if current and latest < current:
+                        raise ValueError("SUMMARY_DATE_REGRESSION")
                 if not date(2017, 7, 3) <= latest <= today:
                     raise ValueError("SUMMARY_MENU_DATE_INVALID")
                 selected, missing = {}, set()
@@ -156,7 +168,10 @@ def collect(
                         # checks may reuse a source-validated 304 for the same path.
                         headers = (
                             {"If-None-Match": cached["etag"]}
-                            if prior and cached and cached["etag"]
+                            if not summary_review
+                            and prior
+                            and cached
+                            and cached["etag"]
                             else {}
                         )
                         status, body, response_headers = fetch(
@@ -214,6 +229,10 @@ def collect(
                     else "SOURCE_JOB_FAILED"
                 )
                 with c.transaction():
+                    if summary_review:
+                        c.execute(
+                            "UPDATE hkex_daily.control SET hold_code='SUMMARY_REVIEW_FAILED',hold_until=NULL WHERE singleton AND (hold_code IS NULL OR hold_until IS NOT NULL)"
+                        )
                     c.execute(
                         "UPDATE hkex_daily.runs SET state='failed',code=%s,finished_at=now(),request_count=(SELECT count(*) FROM hkex_daily.requests WHERE run_id=%s),received_bytes=(SELECT COALESCE(sum(COALESCE(received_bytes,reserved_bytes)),0) FROM hkex_daily.requests WHERE run_id=%s) WHERE id=%s",
                         (code, run, run, run),

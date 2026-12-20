@@ -267,10 +267,15 @@ def parse_results(text, url):
         ordered = {lookup[h]: col for h, col in zip(header, cols)}
         cols = [ordered[i] for i in range(12)]
         values = [c.text() for c in cols]
-        horse, jockey, trainer = (
-            identity(cols[i], kind)
-            for i, kind in ((2, "horse"), (3, "jockey"), (4, "trainer"))
+        horse = identity(cols[2], "horse")
+        # HKJC explicitly shows "---" instead of a jockey on some WV rows.
+        # Never infer an identity, or tolerate missing links for starters.
+        jockey = (
+            None
+            if values[0] == "WV" and values[3] == "---" and not cols[3].all("a")
+            else identity(cols[3], "jockey")
         )
+        trainer = identity(cols[4], "trainer")
         row = result_row(
             {
                 "horseId": horse["sourceId"],

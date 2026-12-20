@@ -109,7 +109,7 @@ class RefreshQueue:
                     "host": urlsplit(unpack(r["payload"])["url"]).hostname,
                 }
                 for r in db.execute(
-                    f"SELECT r.id,r.payload,p.interval,c.status FROM resource_review_policy p JOIN inventory_resources r ON r.id=p.id LEFT JOIN resource_checks c ON c.id=r.id LEFT JOIN resource_policies t ON t.id=r.id WHERE r.generation=? AND (p.next_due<=? OR (p.next_due<=? AND c.status IN ('queryable','document') AND p.failures=0)) AND COALESCE(c.status,'pending') NOT IN ({marks}) AND t.ttl IS NULL ORDER BY CASE WHEN COALESCE(c.status,'pending')='pending' THEN 0 WHEN c.status IN ('queryable','document','stale') THEN 1 ELSE 2 END,(?-COALESCE(c.validated,c.checked,p.next_due-p.interval))/p.interval DESC,p.next_due,r.id LIMIT ?",
+                    f"SELECT r.id,r.payload,p.interval,c.status FROM resource_review_policy p JOIN inventory_resources r ON r.id=p.id LEFT JOIN resource_checks c ON c.id=r.id LEFT JOIN resource_policies t ON t.id=r.id WHERE r.generation=? AND (p.next_due<=? OR (p.next_due<=? AND c.status IN ('queryable','document') AND p.failures=0)) AND COALESCE(c.status,'pending') NOT IN ({marks}) AND t.ttl IS NULL ORDER BY CASE WHEN COALESCE(c.status,'pending')='pending' THEN 0 WHEN c.status IN ('queryable','document','stale') AND p.interval<=21600 THEN 1 WHEN c.status IN ('queryable','document','stale') THEN 2 ELSE 3 END,(?-COALESCE(c.validated,c.checked,p.next_due-p.interval))/p.interval DESC,p.next_due,r.id LIMIT ?",
                     (
                         self.catalogue.head(),
                         now,
@@ -130,6 +130,30 @@ class RefreshQueue:
         if not row:
             return {}
         schema = unpack(row[0])
+        # Parsed row paths (e.g. GeoJSON features) are not input selectors.
+        # Never replay request values for parameterised resources.
+        source = schema.get("sourceSelection")
+        if isinstance(source, dict):
+            return {
+                arg: source[key]
+                for key, arg in (
+                    ("recordPath", "record_path"),
+                    ("sheet", "sheet"),
+                    ("layer", "layer"),
+                )
+                if source.get(key) not in (None, "")
+            }
+        # Old Census receipts predate sourceSelection. The CSV link uses
+        # the Census JSON adapter, which supplies its own dataSet row path.
+        if schema.get("recordPath") == "dataSet":
+            resource = self.catalogue.resource(rid)
+            url = urlsplit(resource["url"])
+            if (
+                url.hostname == "www.censtatd.gov.hk"
+                and url.path.endswith("/web_table.html")
+                and resource.get("format") in {"CSV", "XLS", "XLSX"}
+            ):
+                return {}
         args = {}
         if schema.get("recordPath"):
             args["record_path"] = schema["recordPath"]
@@ -157,6 +181,7 @@ class RefreshQueue:
         deferred = 0
         budget_exhausted = False
         errors = []
+        outcomes = Counter()
 
         async def inspect(row):
             nonlocal attempted, failures, deferred, budget_exhausted
@@ -181,10 +206,16 @@ class RefreshQueue:
                 if remaining <= 0:
                     deferred += 1
                     return
-                await asyncio.wait_for(
+                result = await asyncio.wait_for(
                     resources.schema(row["id"], require_fresh=True, **selectors),
                     timeout=remaining,
                 )
+                if isinstance(result, dict) and (
+                    result.get("selectionRequired")
+                    or result.get("structuredQueryable") is False
+                ):
+                    error = "REVIEW_SELECTION_REQUIRED"
+                    failures += 1
             except asyncio.TimeoutError:
                 # Exhausting this run's time budget says nothing about source
                 # health. Keep the source due for the next bounded batch.
@@ -198,6 +229,8 @@ class RefreshQueue:
                 error = "REVIEW_INTERNAL_ERROR"
             finally:
                 SOURCE_REVIEW.reset(token)
+            if error:
+                outcomes[error] += 1
             if error and len(errors) < 10:
                 errors.append({"resourceId": row["id"], "code": error})
             await asyncio.to_thread(self.record_attempt, row, error, time.time())
@@ -254,6 +287,7 @@ class RefreshQueue:
             "concurrency": CONCURRENCY,
             "perHostConcurrency": PER_HOST_CONCURRENCY,
             "failureExamples": errors,
+            "outcomeCounts": dict(outcomes),
             "budgetExhausted": budget_exhausted,
             "cycleComplete": not selected,
         }
@@ -270,7 +304,9 @@ class RefreshQueue:
                 min(86400, 3600 * 2 ** min(count - 1, 5)) if error else row["interval"]
             )
             if error in {"ACCESS_RESTRICTED", "SOURCE_NOT_FOUND"}:
-                cooldown = 86400
+                cooldown = min(7, 2 ** min(count - 1, 3)) * 86400
+            if error == "REVIEW_SELECTION_REQUIRED":
+                cooldown = max(86400, row["interval"])
             db.execute(
                 "UPDATE resource_review_policy SET next_due=?,last_attempt=?,failures=? WHERE id=?",
                 (now + cooldown, now, count, row["id"]),

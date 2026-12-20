@@ -375,3 +375,36 @@ def test_collector_reconciles_official_chinese_dead_heat_suffix(store):
         assert result["placingRaw"] == "1 DH"
         assert result["placing"] == 1 and result["deadHeat"] is True
         assert result["horse"]["nameZhHant"] == "測試馬"
+
+
+def test_withdrawn_jockey_requires_matching_bilingual_placeholders(store):
+    import re
+    from mcp_open_data_hk.racing_store import validate_snapshot
+
+    def missing(n, zh):
+        body = page(n, zh, withdrawn=True).replace(">WX<", ">WV<")
+        links = list(re.finditer(r'<a href="[^"]+jockeyprofile[^"]*">[^<]+</a>', body))
+        link = links[-1]
+        return body[: link.start()] + "---" + body[link.end() :]
+
+    def result(request):
+        query = parse_qs(request.url.query.decode())
+        return httpx.Response(
+            200,
+            text=missing(
+                int(query.get("RaceNo", ["1"])[0]), "/zh-hk/" in request.url.path
+            ),
+            headers={"content-type": "text/html"},
+        )
+
+    value = PilotCollector(store, client(result)).collect("2026-10-21", "HV")
+    validate_snapshot(value)
+    result_row = value["races"][0]["results"][1]
+    assert result_row["jockey"] is None and result_row["status"] == "withdrawn"
+    assert PrototypeReader(store).profile(
+        result_row["trainer"]["id"], value["version"]
+    )["data"]["appearances"]
+    with pytest.raises(RacingRejected, match="PUBLIC_PARTICIPANT_ID_REQUIRED"):
+        parse_results(missing(1, False).replace(">WV<", ">2<"), BASE)
+    with pytest.raises(RacingRejected, match="PUBLIC_PARTICIPANT_ID_REQUIRED"):
+        parse_results(missing(1, False).replace(">---<", ">Missing<"), BASE)

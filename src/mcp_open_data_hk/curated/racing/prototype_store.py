@@ -401,6 +401,16 @@ class PilotCollector:
                     raise RacingRejected("BILINGUAL_FACT_MISMATCH")
                 for key in a:
                     for kind in ("horse", "jockey", "trainer"):
+                        if kind == "jockey" and (
+                            a[key][kind] is None or b[key][kind] is None
+                        ):
+                            if (
+                                a[key][kind] is not b[key][kind]
+                                or a[key]["placingRaw"] != "WV"
+                                or b[key]["placingRaw"] != "WV"
+                            ):
+                                raise RacingRejected("BILINGUAL_IDENTITY_MISMATCH")
+                            continue
                         if a[key][kind]["id"] != b[key][kind]["id"]:
                             raise RacingRejected("BILINGUAL_IDENTITY_MISMATCH")
                         a[key][kind]["nameZhHant"] = b[key][kind]["name"]
