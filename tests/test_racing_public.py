@@ -390,3 +390,45 @@ def test_mcp_ingestion_metadata_uses_authenticated_request_context(
         },
     )
     assert service.racing.reader.status()["data"]["durableIngestion"] is None
+
+
+def test_month_rollover_reconciles_only_missing_completed_retained_fixtures(service):
+    from datetime import datetime, timezone, timedelta
+
+    store = service.racing.store
+    now = datetime.now(timezone.utc)
+    last = now.date().replace(day=1) - timedelta(days=1)
+    days = [(last - timedelta(days=i)).isoformat() for i in range(3)]
+    fixtures = [
+        {"date": day, "venue": "HV", "plannedRaces": n}
+        for day, n in zip(days, [9, 0, 8])
+    ]
+    with store.connect() as db:
+        for period, meetings in [
+            (last.strftime("%Y-%m"), fixtures),
+            (now.strftime("%Y-%m"), []),
+        ]:
+            db.execute(
+                "INSERT INTO racing_calendar VALUES(?,?,?,?,?)",
+                (
+                    period,
+                    now.isoformat(),
+                    "available",
+                    json.dumps({"meetings": meetings}),
+                    "{}",
+                ),
+            )
+        db.execute(
+            "INSERT INTO racing_queue VALUES(?,'HV','held','SOURCE_HOLD',1)", (days[2],)
+        )
+    for _ in range(2):
+        assert store.discover_due()["state"] == "unchanged"
+    with store.connect() as db:
+        assert [
+            tuple(r)
+            for r in db.execute(
+                "SELECT day,state,error FROM racing_queue ORDER BY day DESC"
+            )
+        ] == [(days[0], "pending", None), (days[2], "held", "SOURCE_HOLD")]
+        assert db.execute("SELECT count(*) FROM racing_attempts").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM racing_accepted").fetchone()[0] == 0
