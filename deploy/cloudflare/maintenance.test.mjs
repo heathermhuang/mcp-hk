@@ -70,3 +70,27 @@ test('known source failures settle once; newer schedules survive an older comple
   await enqueueScheduled(storage,'population',2500);assert.equal((await nextScheduled(storage)).pack,'population');
   assert.equal((await scheduledStatus(storage)).length,2);
 });
+
+test('a confirmed overlap defers only that tick and retains pending work and its lease', async()=>{
+ const {runScheduledTick}=await import('./maintenance.ts');
+ const storage=queueStore(),lease=Date.now()+60000;
+ await storage.put('maintenanceLease',lease);
+ await enqueueScheduled(storage,'restaurants',42);
+ const run=async()=>{throw Error('Maintenance already running');};
+ assert.equal((await runScheduledTick(storage,'restaurants',42,run)).status,'deferred');
+ assert.equal((await nextScheduled(storage)).pack,'restaurants');
+ assert.equal(await storage.get('maintenanceLease'),lease);
+ await storage.put('maintenanceLease',1);
+ await assert.rejects(runScheduledTick(storage,'resources',43,run),/already running/);
+ for(let n=0;n<21;n++)await assert.rejects(runScheduledTick(storage,'resources',n,async()=>{throw Error('secret query');}));
+ const issues=await storage.get('recentScheduleIssues');
+ assert.equal(issues.length,20);assert.equal(issues[0].scheduledAt,20);
+ assert.doesNotMatch(JSON.stringify(issues),/secret query/);
+});
+test('www and plaintext redirects resolve in one hop',async()=>{
+ const {canonicalRedirect}=await import('./maintenance.ts');
+ const target=canonicalRedirect(new URL('http://www.mcp.hk/usage?lang=zh'));
+ assert.equal(target,'https://mcp.hk/usage?lang=zh');
+ assert.equal(canonicalRedirect(new URL(target)),null);
+ assert.equal(canonicalRedirect(new URL('http://localhost:8765/')),null);
+});

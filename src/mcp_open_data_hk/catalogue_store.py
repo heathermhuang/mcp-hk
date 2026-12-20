@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import re
+import threading
 import time
 import uuid
 import zlib
@@ -24,6 +26,8 @@ def unpack(value):
 class CatalogueStore:
     def __init__(self, store):
         self.store = store
+        self._alias_lock = threading.Lock()
+        self._alias_index = (None, {})
         with store.connect() as db:
             db.executescript(
                 """
@@ -201,15 +205,45 @@ class CatalogueStore:
         self.refresh_transport_policies()
         return generation
 
+    def _shared_id(self, db, generation, resource_id):
+        # Build once on a miss, including for restored compressed inventories.
+        # Never choose between different URLs carrying the same shared ID.
+        with self._alias_lock:
+            if self._alias_index[0] != generation:
+                index = {}
+                for row in db.execute(
+                    "SELECT id,payload FROM inventory_resources WHERE generation=?",
+                    (generation,),
+                ):
+                    for alias in unpack(row["payload"]).get("aliases", []):
+                        value = alias.get("shared_id")
+                        if isinstance(value, str) and value:
+                            if index.setdefault(value, row["id"]) != row["id"]:
+                                index[value] = None
+                self._alias_index = (generation, index)
+            aliases = self._alias_index[1]
+        if resource_id in aliases and aliases[resource_id] is None:
+            raise DomainError(
+                "AMBIGUOUS_RESOURCE_ID",
+                "Shared ID maps to several resources. Choose an exact id from hk_dataset_resources.",
+                400,
+            )
+        return aliases.get(resource_id)
+
     def resource(self, resource_id, generation=None):
+        generation = generation or self.head()
         with self.store.connect() as db:
-            row = db.execute(
-                "SELECT payload FROM inventory_resources WHERE generation=? AND id=?",
-                (generation or self.head(), resource_id),
-            ).fetchone()
+            sql = "SELECT payload FROM inventory_resources WHERE generation=? AND id=?"
+            row = db.execute(sql, (generation, resource_id)).fetchone()
+            if not row and re.fullmatch("[a-f0-9]{32}", resource_id):
+                canonical = self._shared_id(db, generation, resource_id)
+                if canonical:
+                    row = db.execute(sql, (generation, canonical)).fetchone()
         if not row:
             raise DomainError(
-                "RESOURCE_NOT_FOUND", "Use a resource ID from the inventory", 404
+                "RESOURCE_NOT_FOUND",
+                "Use the exact id from hk_dataset_resources. First find the dataset with hk_catalogue_search.",
+                404,
             )
         result = unpack(row[0])
         p = transport.profile(result)

@@ -376,11 +376,8 @@ class TransportSearch:
             query.operator,
         )
         if len(origins) > 50 or len(destinations) > 50:
-            raise DomainError(
-                "STOP_SELECTION_REQUIRED",
-                "Too many matching stops; select stop IDs or a smaller radius",
-                400,
-            )
+            # Offer bounded candidates without comparing thousands of ambiguous pairs.
+            return [], origins, destinations
         orig = {r["stopId"]: r for r in origins}
         dest = {r["stopId"]: r for r in destinations}
         candidates = []
@@ -678,6 +675,28 @@ class TransportSearch:
         candidates, origins, destinations = await asyncio.to_thread(
             self.direct, cached[1], query
         )
+        if len(origins) > 50 or len(destinations) > 50:
+            result = self.envelope(
+                cached,
+                {
+                    "items": [],
+                    "selectionRequired": True,
+                    "originCandidates": origins[:10],
+                    "destinationCandidates": destinations[:10],
+                    "originMatchCount": len(origins),
+                    "destinationMatchCount": len(destinations),
+                    "coverage": {"complete": False, "checked": 0},
+                    "departureComparison": {"complete": False},
+                    "currentServiceVerified": False,
+                },
+            )
+            result["warnings"].append(
+                {
+                    "code": "STOP_SELECTION_REQUIRED",
+                    "message": "Choose a stopId for each endpoint and retry with td:stop:<stopId>. For other matches use hk_transport_stop_search or a smaller radius. No routes or arrivals checked.",
+                }
+            )
+            return result
         remaining, request_cache = [64], {}
         deadline = time.monotonic() + 45
         reference_count = len(candidates)

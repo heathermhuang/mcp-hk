@@ -6,6 +6,7 @@ from datetime import date
 from .contracts import DomainError
 from . import wind_csv
 
+TD_PARKING = "td-parking-basic-1"
 HKO_WARNING = "hko-rhrread-warning-1"
 HKO_CURRENT = "hko-rhrread-2"
 CSV_DATE_PREAMBLE = "csv-date-preamble-1"
@@ -47,6 +48,27 @@ def typed_bindings(schema):
 
 def annotate(resource, rows, schema):
     wind_csv.annotate(resource, rows, schema)
+    if (
+        resource.get("datasetId") == "hk-td-tis_5-real-time-parking-vacancy-data"
+        and resource.get("url")
+        == "https://resource.data.one.gov.hk/td/carpark/basic_info_all.json"
+        and resource.get("format") == "JSON"
+        and any(f["name"] == "park_id" for f in schema.get("fields", []))
+    ):
+        if any(
+            "is_auto_park" in row and not isinstance(row["is_auto_park"], str)
+            for row in rows
+        ):
+            raise DomainError(
+                "SOURCE_SCHEMA_CHANGED",
+                "Unexpected is_auto_park type in TD parking data",
+                409,
+            )
+        schema["sourceContract"] = {
+            "id": TD_PARKING,
+            "scope": "Optional is_auto_park string in TD basic parking information. Source values are preserved.",
+        }
+        return
     url = urlsplit(resource["url"])
     if (
         resource.get("datasetId") != "hk-hko-rss-current-weather-report"
@@ -102,6 +124,12 @@ def comparable_fields(schema, contract=None):
         else {}
     )
     for field in schema.get("fields", []):
+        if (
+            contract == TD_PARKING
+            and field["name"] == "is_auto_park"
+            and field["types"] == ["string"]
+        ):
+            continue
         if contract == wind_csv.REVISION and wind_csv.legacy_overflow(schema, field):
             continue
         types = [t for t in field["types"] if t != "null"]

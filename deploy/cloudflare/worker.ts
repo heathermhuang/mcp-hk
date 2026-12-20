@@ -7,6 +7,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,poppyDiscovery} from './agent-auth';
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
+import {canonicalRedirect, runScheduledTick} from './maintenance';
 import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_REVIEW_POLICY, enqueueScheduled, nextScheduled, settleScheduled, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
@@ -78,6 +79,7 @@ export class McpContainer extends Container<Env> {
     if(input.action==='reserve')return admission.reserve(String(input.id));
     if(input.action==='inspect_redirect')return admission.reserveRedirectInspection(String(input.referenceId),String(input.id));
     if(input.action==='inspect_redirect_shape')return admission.reserveRedirectInspection(String(input.referenceId),String(input.id),Date.now(),true);
+    if(input.action==='isolate_incomplete_meeting')return admission.isolateMeeting(String(input.id),String(input.evidenceSha256));
     if(input.action==='review_archive_redirect')return admission.reviewArchiveRedirect(String(input.id),String(input.inspectionId),String(input.evidenceSha256));
     if(input.action==='settle')return admission.settle(String(input.id),String(input.state),Number(input.bytes),input.code??null);
     if(input.action==='status')return admission.report();
@@ -170,7 +172,7 @@ export class McpContainer extends Container<Env> {
 
   async runScheduled(pack: string, scheduledAt: number) {
     await enqueueScheduled(this.ctx.storage, pack, scheduledAt);
-    return scheduledMaintenance(this, 'scheduled');
+    return runScheduledTick(this.ctx.storage, pack, scheduledAt, () => scheduledMaintenance(this, 'scheduled'));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -338,6 +340,7 @@ export class McpContainer extends Container<Env> {
   async operationDiagnostics() {
     return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'source-aware-ux-1', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
+      recentScheduleIssues: (await this.ctx.storage.get('recentScheduleIssues')) || [],
       now: Date.now(), maintenance: await this.operationsStatus(), scheduled: await scheduledStatus(this.ctx.storage)};
   }
 
@@ -348,8 +351,8 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if(isAgentAuthPath(url.pathname)&&url.origin!==env.PUBLIC_ORIGIN)return new Response('Use the canonical mcp.hk origin',{status:400,headers:{'Cache-Control':'no-store'}});
-    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
-    if (url.hostname === 'www.mcp.hk') return Response.redirect(`https://mcp.hk${url.pathname}${url.search}`, 308);
+    const canonical=canonicalRedirect(url);
+    if(canonical) return Response.redirect(canonical,308);
     if (url.pathname === '/.well-known/poppy.json') return poppyDiscovery(request, env.PUBLIC_ORIGIN);
     if(url.pathname.startsWith('/__sfc-backup/'))return sfcBackup(request,env,(bytes,write)=>env.APP.get(env.APP.idFromName('production')).sfcBackupAdmission(bytes,write));
     if(url.pathname.startsWith('/__hkex-daily-backup/'))return hkexDailyBackup(request,env,(bytes,write)=>env.APP.get(env.APP.idFromName('production')).hkexDailyBackupAdmission(bytes,write));

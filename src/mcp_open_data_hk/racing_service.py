@@ -100,6 +100,12 @@ class RacingReader(PrototypeReader):
             held = db.execute(
                 "SELECT state,error FROM racing_attempts WHERE state IN ('reserved','unknown','held') ORDER BY id DESC LIMIT 1"
             ).fetchone()
+            held_meetings = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT day,venue,error FROM racing_queue WHERE state='held' AND error='PUBLIC_PARTICIPANT_ID_REQUIRED' ORDER BY day DESC LIMIT 20"
+                )
+            ]
             seasons = inventory(db)
             family_coverage = families(db, totals, dividends, profiles)
         return {
@@ -119,6 +125,7 @@ class RacingReader(PrototypeReader):
                 "seasonCoverage": seasons,
                 "meetings": meetings,
                 "queue": queue,
+                "incompleteMeetings": held_meetings,
                 "hold": dict(held) if held else None,
                 "durableIngestion": ingestion_status(),
                 "collectionOnRead": False,

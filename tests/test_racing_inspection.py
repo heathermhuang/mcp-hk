@@ -298,3 +298,41 @@ async def test_operator_returns_real_checkpoint_with_separate_inspection_metadat
 def test_location_does_not_leak_credentials_or_unknown_query_values(location):
     metadata = location_metadata(URL, location)
     assert metadata["location"] is None and "secret" not in json.dumps(metadata)
+
+
+def test_isolation_keeps_incomplete_meeting_and_charge_and_rejects_http_hold(model):
+    import hashlib
+    from pathlib import Path
+    from mcp_open_data_hk.curated.racing import public_results, normalize
+
+    store, old, calls = model
+    digest = hashlib.sha256(
+        Path(public_results.__file__).read_bytes()
+        + Path(normalize.__file__).read_bytes()
+    ).hexdigest()
+    with pytest.raises(RacingRejected, match="NOT_ISOLATABLE"):
+        store.isolate_incomplete_meeting(old, digest)
+    with store.connect() as db:
+        db.execute(
+            "UPDATE racing_attempts SET error='PUBLIC_PARTICIPANT_ID_REQUIRED' WHERE id=?",
+            (old,),
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-07-15','HV','held','PUBLIC_PARTICIPANT_ID_REQUIRED',0)"
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-07-16','ST','held','DEVELOPMENT_SOURCE_HELD',0)"
+        )
+    with pytest.raises(RacingRejected, match="CHECKSUM"):
+        store.isolate_incomplete_meeting(old, "a" * 64)
+    assert not calls
+    store.admission = lambda body: {"isolated": True}
+    store.isolate_incomplete_meeting(old, digest)
+    with store.connect() as db:
+        assert tuple(
+            db.execute("SELECT state,bytes,error FROM racing_attempts").fetchone()
+        ) == ("meeting_held", 409600, "PUBLIC_PARTICIPANT_ID_REQUIRED")
+        assert [
+            r[0] for r in db.execute("SELECT state FROM racing_queue ORDER BY day")
+        ] == ["held", "partial"]
+        assert db.execute("SELECT count(*) FROM racing_accepted").fetchone()[0] == 0

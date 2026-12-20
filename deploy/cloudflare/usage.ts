@@ -26,7 +26,8 @@ export function describeRequest(request: Request, body?: Uint8Array): Operation 
   }
   const match = path.match(/^\/api\/v1\/resources\/([a-f0-9]{32})\/(schema|query|records)$/);
   const pack = path.match(/^\/api\/v1\/(addresses|restaurants|districts|plates|properties|racing)(?:\/|$)/)?.[1];
-  const route = match ? 'resource_' + match[2] : pack || ({'/api/v1/coverage':'coverage','/api/v1/resources':'resource_directory','/api/v1/catalogue/datasets':'catalogue_search','/api/v1/datasets':'catalogue_search','/api/v1/packs':'packs','/api/v1/status':'status','/healthz':'health','/readyz':'readiness','/docs':'docs','/openapi.json':'openapi'}[path] || 'other');
+  const family = path.match(/^\/api\/v1\/(companies|transport|hkex|sfc|resources|catalogue)(?:\/|$)/)?.[1];
+  const route = match ? 'resource_' + match[2] : pack || ({'/api/v1/coverage':'coverage','/api/v1/resources':'resource_directory','/api/v1/catalogue/datasets':'catalogue_search','/api/v1/datasets':'catalogue_search','/api/v1/packs':'packs','/api/v1/status':'status','/healthz':'health','/readyz':'readiness','/docs':'docs','/openapi.json':'openapi'}[path] || family || (path.startsWith('/api/') ? 'other_api' : 'other'));
   return {protocol:'http', operation:route, resource:match?.[1] || '', dataset:pack || '', sourceCalls:pack === 'addresses' ? 1 : 0};
 }
 
@@ -130,6 +131,12 @@ const errorOutcomes: Record<string, string> = {
   NOT_FOUND: 'not_found', RATE_LIMITED: 'rate_limited', SEEHOUSE_RATE_LIMITED: 'provider_rate_limited',
   UPSTREAM_TIMEOUT: 'provider_timeout', UPSTREAM_UNAVAILABLE: 'provider_unavailable',
   SOURCE_SCHEMA_CHANGED: 'provider_schema_error', SOURCE_TOO_LARGE: 'provider_schema_error',
+  RESOURCE_NOT_FOUND: 'resource_not_found', DATASET_NOT_FOUND: 'dataset_not_found',
+  AMBIGUOUS_RESOURCE_ID: 'ambiguous_resource', RESOURCE_BUSY:'resource_busy', RESOURCE_VERSION_CHANGED:'version_changed',
+  SCHEMA_DRIFT: 'schema_drift', UNKNOWN_FIELD:'unknown_field', INVALID_FILTER:'invalid_filter',
+  RECORD_PATH_REQUIRED:'selection_required', SHEET_REQUIRED:'selection_required', LAYER_REQUIRED:'selection_required',
+  STOP_SELECTION_REQUIRED:'selection_required', SOURCE_TIMEOUT:'provider_timeout', SOURCE_UNAVAILABLE:'provider_unavailable',
+  ACCESS_RESTRICTED:'access_restricted', SOURCE_NOT_FOUND:'source_not_found', SOURCE_PARSE_ERROR:'provider_parse_error',
   SERVICE_RECOVERING: 'service_recovering',
 };
 
@@ -174,7 +181,7 @@ export function inspectResponse(raw: string, op: Operation, status: number) {
   const data = object(payload.data);
   const propertyRows = pack === 'seehouse' ? [data.candidates,data.listings,data.events].find(Array.isArray) : (op.operation==='racing'||op.operation.startsWith('hk_racing_')) ? [data.results,data.appearances].find(Array.isArray) : undefined;
   const items = Array.isArray(propertyRows) ? propertyRows.length : Array.isArray(data.items) ? data.items.length : Array.isArray(payload.items) ? payload.items.length : payload.data && Array.isArray(payload.provenance) ? 1 : null;
-  return {op:next,outcome:inspected ? 'ok' : 'uninspected',items,category:!inspected ? 'uninspected' : items === 0 ? 'empty_result' : 'ok'};
+  return {op:next,outcome:inspected ? 'ok' : 'uninspected',items,category:!inspected ? 'uninspected' : data.selectionRequired === true && items === 0 ? 'selection_required' : items === 0 ? 'empty_result' : 'ok'};
 }
 
 export function meterResponse(response: Response, op: Operation, bytesIn: number, started: number, save: (op: Operation,status:number,outcome:string,bytesIn:number,bytesOut:number,items:number|null,duration:number,category:string)=>void) {

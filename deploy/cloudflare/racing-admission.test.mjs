@@ -85,3 +85,17 @@ test('archive review refuses missing or unknown inspection settlement and other 
 test('archive review cannot reconcile an actual denial even with old diagnostic rows',()=>{
  const {admission,sql}=archiveProof();sql.exec("UPDATE racing_admissions SET code='HTTP_403' WHERE id=?",id(1));assert.throws(()=>admission.reviewArchiveRedirect(id(1),id(3),'a'.repeat(64)),/NOT_REVIEWABLE/);assert.equal(admission.report(now).unresolved[0].records,1);
 });
+test('meeting isolation preserves the charge, exact parser and all unrelated source holds',()=>{
+ const {admission}=store(),digest='a'.repeat(64);
+ admission.reserve(id(1),now);
+ assert.throws(()=>admission.isolateMeeting(id(1),digest));
+ admission.settle(id(1),'held',409600,'PUBLIC_PARTICIPANT_ID_REQUIRED');
+ assert.equal(admission.isolateMeeting(id(1),digest).isolated,true);
+ assert.equal(admission.isolateMeeting(id(1),digest).isolated,true);
+ assert.throws(()=>admission.isolateMeeting(id(1),'b'.repeat(64)));
+ assert.equal(admission.report(now).chargedBytes,409600);
+ assert.equal(admission.reserve(id(2),now).allowed,true);
+ admission.settle(id(2),'held',409600,'HTTP_403');
+ assert.throws(()=>admission.isolateMeeting(id(2),digest));
+ assert.equal(admission.reserve(id(3),now).allowed,false);
+});

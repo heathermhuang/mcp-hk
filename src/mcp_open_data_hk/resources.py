@@ -791,7 +791,8 @@ class Resources:
             "layer": layer,
             "parameterNames": sorted(parameters or {}),
         }
-        resource = self.catalogue.resource(resource_id)
+        resource = await asyncio.to_thread(self.catalogue.resource, resource_id)
+        resource_id = resource["id"]
         if cyclone_list.profile(resource):
             cyclone_list.validate_selectors(record_path, sheet, layer)
         if hydro_requests.reuse_hold(resource["url"], resource.get("datasetId")):
@@ -1390,7 +1391,9 @@ class Resources:
         require_fresh=False,
         parameters=None,
     ):
-        self.catalogue.resource(resource_id)
+        resource_id = (await asyncio.to_thread(self.catalogue.resource, resource_id))[
+            "id"
+        ]
         started = time.time()
         try:
             result = await self._schema(

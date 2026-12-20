@@ -225,6 +225,7 @@ def create_app(service=None):
             "pointBindings": manifest_fingerprint(),
             "hkmaPaginationContract": HKMA_PAGING_CONTRACT,
             "sourceReviewPolicy": REVISION,
+            "resourceLookup": "shared-id-1",
             "racingPipeline": "results-r2-v1",
             "racingProfilesPipeline": "profile-observations-r2-v1",
         }
