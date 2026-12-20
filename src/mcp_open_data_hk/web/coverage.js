@@ -111,7 +111,8 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
       row.append(button, node('p', `${r.catalogue} · ${t(r.transport?.operation === 'arrivals' && (v.status === 'stale' || expired) ? 'transportRefreshDue' : v.status)}${reason ? ' · ' + reason : ''} · ${t('lastCheck')}: ${v.lastCheckedAt ? new Date(v.lastCheckedAt*1000).toLocaleString(MhkI18n.locale,{timeZone:'Asia/Hong_Kong',hour12:false})+' HKT' : t('pending')}`), link(r.url, t('sourceLink')));
       if(r.validation.freshness?.cacheExpired && r.validation.status==='queryable')row.append(node('p',t('validationRefreshDue')));
       if(r.transport?.alternative){const alt=r.transport.alternative;row.append(alt.resourceId ? internalLink('/coverage?'+new URLSearchParams({dataset:'hk-td-wcms_8-ferry-services-tt-ft',resource:alt.resourceId,access:'sources'}),t('publishedTimetable')) : link(alt.url,t('publishedTimetable')));}
-      (r===recommended?$('resources'):other).append(row);
+      if(r.queryGuide)row.append(node('p',MhkI18n.lang==='zh'?r.queryGuide.zh:r.queryGuide.en));
+      (r===recommended||r.queryGuide?$('resources'):other).append(row);
     }
     if(other.children.length>1)$('resources').append(other);
     $('resources-previous').hidden = !resourceOffset;
@@ -124,10 +125,10 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
     assertResource(r,datasetId,r.id);resetPreview();selected=r;$('preview-step').hidden=false;renderSourceInputs();renderSelection();renderQuery();syncUrl(push);
     $('resource-code').textContent=`GET ${location.origin}/api/v1/resources/${r.id}/schema\n\nMCP: hk_resource_schema(${JSON.stringify({resourceId:r.id})})`;renderResources();focusSection('query-heading');
   }
-  function renderSourceInputs(names=selected?.transport?.requiredParameters||[]) {
+  function renderSourceInputs(names=selected?.transport?.requiredParameters||selected?.queryGuide?.parameters||[]) {
     const box=$('source-inputs'), previous={};box.querySelectorAll('[data-source-parameter]').forEach(e=>previous[e.dataset.sourceParameter]=e.value);box.replaceChildren();
-    if(!names.length)return;box.append(node('p',t('sourceInputHelp')));
-    for(const name of names){const label=node('label',t('param_'+name)===('param_'+name)?name:t('param_'+name));const input=node('input','');input.dataset.sourceParameter=name;input.setAttribute('aria-label',label.textContent);input.maxLength=40;input.value=previous[name]??'';input.placeholder=selected?.transport?.parameterExamples?.[name]??'';label.append(input);box.append(label);}
+    if(!names.length)return;box.append(node('p',selected?.queryGuide?(MhkI18n.lang==='zh'?selected.queryGuide.zh:selected.queryGuide.en):t('sourceInputHelp')));
+    for(const name of names){const label=node('label',t('param_'+name)===('param_'+name)?name:t('param_'+name));const input=node('input','');input.dataset.sourceParameter=name;input.setAttribute('aria-label',label.textContent);if(name==='date'&&selected?.queryGuide?.parameters?.includes('date'))input.type='date';input.maxLength=40;input.value=previous[name]??'';input.placeholder=selected?.transport?.parameterExamples?.[name]??'';label.append(input);box.append(label);}
   }
   async function resources() {
     const sequence = ++resourceSequence; resourceList = null; resourceError = null; $('resources-next').hidden = true; renderResources();
@@ -163,6 +164,7 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
     }
     if (result.data) {
       const items = result.data.items, calendar=result.schema?.scope==='calendar_events', fields = calendar?['dtstart','summary']:[...new Set(items.flatMap(Object.keys))].slice(0,12);
+      if(result.schema?.parentFields)$('record-table').append(node('p',Object.entries(result.schema.parentFields).map(([k,v])=>k+' '+v).join(' · ')));
       const table = node('table',''), thead = node('thead',''), tr = node('tr',''); fields.forEach(f => tr.append(node('th',calendar?t(f==='summary'?'holidayName':'holidayDate'):f))); thead.append(tr); table.append(thead);
       const tbody = node('tbody','');
       for (const item of items) {
@@ -195,7 +197,7 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
     for(const key of ['sheet','recordPath'])if(f.get(key))s[key]=f.get(key);
     if(f.get('layer')!=='')s.layer=Number(f.get('layer'));
     s.parameters=jsonObject(f.get('parameters'),'parameters');
-    $('source-inputs').querySelectorAll('[data-source-parameter]').forEach(e=>s.parameters[e.dataset.sourceParameter]=e.value);
+    $('source-inputs').querySelectorAll('[data-source-parameter]').forEach(e=>{if(e.value)s.parameters[e.dataset.sourceParameter]=e.value;else delete s.parameters[e.dataset.sourceParameter];});
     return s;
   }
   function clearProjection(){const f=$('record-query').elements;f.fields.value='';f.filters.value='{}';nextRecords=null;lastQuery=null;}
@@ -240,7 +242,7 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
     try {
       const form = new FormData($('record-query')), selectors = {recordPath:form.get('recordPath'),sheet:form.get('sheet')};
       if (form.get('layer') !== '') selectors.layer = Number(form.get('layer'));
-      const parameters=jsonObject(form.get('parameters'),'parameters');$('source-inputs').querySelectorAll('[data-source-parameter]').forEach(e=>parameters[e.dataset.sourceParameter]=e.value);
+      const parameters=jsonObject(form.get('parameters'),'parameters');$('source-inputs').querySelectorAll('[data-source-parameter]').forEach(e=>{if(e.value)parameters[e.dataset.sourceParameter]=e.value;else delete parameters[e.dataset.sourceParameter];});
       validateRecipe({v:1,family:'catalogue',lang:MhkI18n.locale,selectors:{...selectors,parameters}});syncUrl(false);
       let body = kind === 'schema' ? {...selectors,parameters} : continuation ? {...lastQuery,offset:nextRecords.offset,version:nextRecords.version} : {...selectors,parameters,filters:jsonObject(form.get('filters'),'filters'),fields:String(form.get('fields')).split(',').map(s=>s.trim()).filter(Boolean),limit:5};
       if(kind!=='schema' && !continuation && !body.fields.length){
@@ -249,11 +251,18 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
         assertResource(schema.resource,datasetId,selected.id);
         if(schema.selectionRequired){result=schema;return;}
         result=schema;
+        const guide=selected.queryGuide;
+        if(!body.recordPath && guide?.recordPath && schema.schema?.availableRecordPaths?.includes(guide.recordPath)){
+          body.recordPath=guide.recordPath;
+          $('record-query').elements.recordPath.value=body.recordPath;
+          syncUrl(false);
+        }
         const paths=(schema.schema?.availableRecordPaths||[]).filter(p=>!p.includes('/0/'));
         if(!body.recordPath && paths.length>1 && schema.schema.scope==='source_response_object'){renderRecordPaths();return;}
         // Scalar source fields only; do not return geometry or silently truncate nested values.
         const fields=[...(schema.schema?.fields||[]),...(schema.schema?.queryFields||[])].filter(f=>f.types?.length && f.types.every(x=>!['object','array'].includes(x)) && !f.name.startsWith('geometry.') && f.name!=='type').map(f=>f.name);
-        body.fields=[...new Set(fields)].slice(0,12);
+        body.fields=body.recordPath!==selectors.recordPath?[]:[...new Set(fields)].slice(0,12);
+        if(guide?.fields?.length && guide.fields.every(name=>schema.schema?.fields?.some(f=>f.name===name)))body.fields=guide.fields;
         if(selected.id==='770e68f0676dcbf8e65e2b4e1c6f6e60')body.fields=['item.title','item.pubDate','item.description','item.link'];
         $('record-query').elements.fields.value=body.fields.join(', ');
       }
@@ -293,6 +302,6 @@ import {weatherChoices,dateFacts,qualityText} from './source-quality.js';
   $('resources-next').addEventListener('click',e=>{resetPreview();resourceOffset=Number(e.target.dataset.offset);syncUrl();resources();});
   $('record-query').addEventListener('submit',e=>{e.preventDefault();query(e.submitter?.value||'query');});
   $('records-next').addEventListener('click',()=>query('query',true));
-  window.addEventListener('popstate',restore);window.addEventListener('mhk:language',()=>{render();if(selected)renderSourceInputs(result?.parameters||selected.transport?.requiredParameters||[]);});
+  window.addEventListener('popstate',restore);window.addEventListener('mhk:language',()=>{render();if(selected)renderSourceInputs(result?.parameters||selected.transport?.requiredParameters||selected.queryGuide?.parameters||[]);});
   render();coverage();restore();
 })();

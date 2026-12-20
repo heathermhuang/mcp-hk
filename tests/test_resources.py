@@ -1252,3 +1252,26 @@ def test_td_parking_optional_field_is_exactly_scoped():
         annotate(resource, [dict(park_id="001", is_auto_park=1)], schema)
     schema["fields"].append({"name": "unexpected", "types": ["number"]})
     assert len(comparable_fields(schema, contract)) == 2
+
+
+def test_advertised_singleton_flight_list_preserves_parent_and_empty_state():
+    from mcp_open_data_hk.resource_formats import parse
+    from mcp_open_data_hk.search_ranking import query_guide
+
+    guide = query_guide(
+        dict(id="09a0ff52d3ca25dfcaef1b584bebc49c", datasetId="aahk-team1-flight-info")
+    )
+    for flights in ([], [{"time": "11:05", "destination": ["SIN"]}]):
+        day = {
+            "date": "2026-12-18",
+            "arrival": False,
+            "cargo": False,
+            "lastUpdatedTime": "12:05",
+        }
+        body = json.dumps([{**day, "list": flights}]).encode()
+        _, schema = parse(body, "JSON")
+        assert guide["recordPath"] in schema["availableRecordPaths"]
+        rows, chosen = parse(body, "JSON", guide["recordPath"])
+        assert rows == flights and chosen["parentFields"] == day
+    with pytest.raises(DomainError):
+        parse(b'[{"list":[]},{"list":[]}]', "JSON", guide["recordPath"])

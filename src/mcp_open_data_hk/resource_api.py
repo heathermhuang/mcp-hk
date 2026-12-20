@@ -230,7 +230,7 @@ def register_mcp(server, current):
         format: str | None = None,
         status: str | None = None,
     ) -> dict:
-        """Connected query entries return their direct HTTP/MCP access instructions. For source datasets, list actual resource IDs, formats, language aliases, original URLs and validation status. Use format="JSON" (or another exact uppercase format) and optional status to narrow large resource lists."""
+        """Connected query entries return their direct HTTP/MCP access instructions. For source datasets, list actual resource IDs, formats, language aliases, original URLs and validation status. Where present, queryGuide gives source-specific fields, selection and scope. Use format="JSON" (or another exact uppercase format) and optional status to narrow large resource lists."""
         current().resources.catalogue.dataset(datasetId)
         return current().resources.catalogue.resources(
             datasetId, status, format, limit, offset
@@ -270,7 +270,7 @@ def register_mcp(server, current):
         orderBy: list[OrderBy] | None = None,
         nearby: NearbyQuery | None = None,
     ) -> dict:
-        """Query actual records with bounded pages (1..100). filters is typed exact equality; contains maps source field names to case-insensitive partial text (AND across fields, including nested scalar paths). For transport arrivals, provide parameters from hk_resource_schema; caches are 10/20 seconds with checked provider timestamps and no expired fallback. requireFresh forces an arrival-source read. Preserve source flags/advisories. Pin version for later pages. PDF is unverified text. A source read does not prove full coverage."""
+        """Query actual records with bounded pages (1..100). filters is typed exact equality; contains maps source field names to case-insensitive partial text (AND across fields, including nested scalar paths). For airport departures supply parameters.date (YYYY-MM-DD) and use /0/list only if advertised by that dated schema. For transport arrivals, provide parameters from hk_resource_schema; caches are 10/20 seconds with checked provider timestamps and no expired fallback. requireFresh forces an arrival-source read. Preserve source flags/advisories. Pin version for later pages. PDF is unverified text. A source read does not prove full coverage."""
         query = ResourceQuery(
             typedFilters=typedFilters or [],
             predicates=predicates or [],

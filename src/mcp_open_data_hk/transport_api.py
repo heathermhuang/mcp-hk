@@ -103,7 +103,7 @@ def register_mcp(server, current):
         includeArrivals: bool = True,
         limit: int = 3,
     ) -> dict:
-        """Find direct bus routes between partial bilingual stop names, TD stop IDs or WGS84 locations. For selectionRequired, choose originCandidates and destinationCandidates and retry with td:stop:<stopId>. Citybus, KMB/LWB and NLB joins verify operator identities, service variants and current stop order before reading ETA with a maximum 20-second cache. Other operators return dated references. Check coverage, arrivalStatus/error, dates and raw service flags. No transfer, walking-time, fastest-route or current-service guarantee."""
+        """Find direct bus routes between partial bilingual stop names, TD stop IDs or WGS84 locations. For a quick route shortlist use includeArrivals=false first, then select exact stops and an operator for a live check (up to 45 seconds). For selectionRequired, choose originCandidates and destinationCandidates and retry with td:stop:<stopId>. Citybus, KMB/LWB and NLB joins verify operator identities, service variants and current stop order before reading ETA with a maximum 20-second cache. Other operators return dated references. Check coverage, arrivalStatus/error, dates and raw service flags. No transfer, walking-time, fastest-route or current-service guarantee."""
         return await current().transport.journey(
             JourneyQuery(
                 origin=origin,

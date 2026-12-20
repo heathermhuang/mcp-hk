@@ -97,6 +97,17 @@ export class AttributionStore {
     const start = Math.floor(now / DAY_MS) - days + 1;
     const by = (columns: 'protocol,traffic' | 'protocol,traffic,client,evidence' | 'client,evidence' | 'protocol,operation,traffic,outcome') =>
       this.sql.exec(`SELECT ${columns}, SUM(calls) AS calls FROM usage_attribution_daily WHERE day>=? GROUP BY ${columns} ORDER BY calls DESC, ${columns}`, start).toArray();
+    // One row per traffic class. No client strings, installation IDs or tool
+    // arguments appear in this breakdown. Unknown clients overlap outcomes.
+    const toolActivity = this.sql.exec(`SELECT traffic, SUM(calls) AS attempts,
+      SUM(CASE WHEN client='unknown' THEN calls ELSE 0 END) AS unknownClient,
+      SUM(CASE WHEN outcome='ok' THEN calls ELSE 0 END) AS ok,
+      SUM(CASE WHEN outcome='empty_result' THEN calls ELSE 0 END) AS empty,
+      SUM(CASE WHEN outcome='selection_required' THEN calls ELSE 0 END) AS needsSelection,
+      SUM(CASE WHEN outcome IN ('uninspected','cancelled') THEN calls ELSE 0 END) AS unconfirmed,
+      SUM(CASE WHEN outcome NOT IN ('ok','empty_result','selection_required','uninspected','cancelled') THEN calls ELSE 0 END) AS failed
+      FROM usage_attribution_daily WHERE day>=? AND protocol='mcp' AND operation!='unclassified_tool'
+      GROUP BY traffic ORDER BY traffic`,start).toArray();
     const installs = this.sql.exec<{distinct: number; returning: number}>(
       'SELECT COUNT(*) AS "distinct", COUNT(CASE WHEN previous_day>=? THEN 1 END) AS "returning" FROM usage_installations WHERE last_day>=?', start, start,
     ).one();
@@ -106,10 +117,13 @@ export class AttributionStore {
     const since = this.sql.exec<{since: number}>('SELECT since FROM usage_attribution_meta WHERE id=1').toArray()[0]?.since;
     return {
       version: 1, asOf: new Date(now).toISOString(), since: since == null ? null : new Date(since).toISOString(), timeZone: 'UTC', days, retentionDays: WINDOW_DAYS,
+      toolActivity, independentUsage: null,
       traffic: by('protocol,traffic'), clientTraffic: by('protocol,traffic,client,evidence'), clients: by('client,evidence'), outcomes: by('protocol,operation,traffic,outcome'),
       installations: {...installs, ...optIn, capacity: INSTALLATION_LIMIT},
       definitions: {
-        scope: 'Attributable MCP tool attempts and HTTP property-building lookups observed after deployment. Pre-body edge rejections and protocol setup are outside this report.',
+        scope: 'Attributable MCP tool attempts and HTTP property-building lookups observed after deployment. mcpTraffic separately counts protocol requests including setup and unclassified throttles.',
+        toolActivity: 'Registered tools only since attribution began. Unknown client overlaps outcomes. Selection may require a corrected input.',
+        independentUsage: 'No independent confirmation. Unmarked calls and returning installations cannot establish separate customers.',
         operator_test: 'A valid short-lived signed operator marker was present.',
         unmarked: 'No valid test marker. May include external activity or earlier test clients.',
         privacy_opt_out: 'Privacy signal present. Client family and installation were not retained.',

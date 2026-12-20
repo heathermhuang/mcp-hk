@@ -63,6 +63,10 @@ def text(body):
 
 
 def at_path(value, path):
+    # paths() represents a singleton root array as /0/..., unlike an
+    # object with an empty key. Never select one day from a multi-day list.
+    if isinstance(value, list) and path.startswith("/0/") and len(value) == 1:
+        path = path[1:]
     for part in path.split("/") if path else []:
         part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(value, list) and part.isdigit() and int(part) < len(value):
@@ -361,6 +365,18 @@ def parse(body, fmt, record_path="", sheet=""):
                 "crs is preserved as source metadata; absent crs follows GeoJSON specification"
             )
         elif record_path:
+            if (
+                isinstance(value, list)
+                and len(value) == 1
+                and record_path == "/0/list"
+                and isinstance(value[0], dict)
+            ):
+                info["parentFields"] = {
+                    k: value[0][k]
+                    for k in ("date", "arrival", "cargo", "lastUpdatedTime")
+                    if isinstance(value[0].get(k), (bool, str))
+                    and len(str(value[0][k])) <= 64
+                }
             value = at_path(value, record_path)
         elif (
             not isinstance(value, list)

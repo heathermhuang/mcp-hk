@@ -80,6 +80,21 @@ export class UsageStore {
     return {asOf:new Date(now).toISOString(),days,retentionDays:LIMITS.retentionDays,limits:LIMITS,totals,rows,rowLimit:5000,truncated:Number(totals?.groups)>rows.length,definitions:{requests:'Backend HTTP requests, including MCP protocol requests, failures and throttles. Excludes static pages/assets, private maintenance and browser Google Analytics.',response_bytes:'Uncompressed application response body bytes observed while streaming; partial bytes on cancelled/error streams. Not network wire bytes, upstream download volume or billable usage.',request_bytes:'Application request body bytes only; excludes URLs and headers.',returned_items:'Items in fully inspected successful envelopes, including catalogue metadata. Not dataset totals; item_count_known counts requests with a known returned-item count.',identity:'No visitor count or user identity is stored. Per-client quota uses a daily HMAC of the network IP; quota buckets cover up to three minutes and expired rows are pruned on backend traffic or hourly maintenance.',inspection:'Response metadata inspection is bounded to 256 KiB in memory. Larger/unparseable responses retain byte totals with unknown item count.'}};
   }
 
+  mcpTraffic(days: number, now = Date.now()) {
+    const start = Math.floor(now / DAY_MS) - Math.max(1, Math.min(30, Math.floor(days) || 7)) + 1;
+    const counts = {registeredToolAttempts:0, unknownToolAttempts:0, setupAndPing:0, other:0, unclassifiedThrottles:0};
+    for (const row of this.sql.exec<{operation:string; outcome:string; n:number}>(
+      "SELECT operation,outcome,SUM(requests) AS n FROM usage_daily WHERE protocol='mcp' AND day>=? GROUP BY operation,outcome",start,
+    )) {
+      if (isTrackedTool(row.operation)) counts.registeredToolAttempts += row.n;
+      else if (row.operation === UNCLASSIFIED_TOOL) counts.unknownToolAttempts += row.n;
+      else if (['initialize','notifications/initialized','tools/list','ping'].includes(row.operation)) counts.setupAndPing += row.n;
+      else if (row.outcome === 'rate_limited') counts.unclassifiedThrottles += row.n;
+      else counts.other += row.n;
+    }
+    return counts;
+  }
+
   publicReport(now = Date.now()) {
     const today = Math.floor(now / DAY_MS);
     const start = today - 30;
@@ -127,6 +142,10 @@ export class UsageStore {
 }
 
 const errorOutcomes: Record<string, string> = {
+  PARAMETERS_REQUIRED:'selection_required', INVALID_RECORD_PATH:'invalid_record_path',
+  RESPONSE_TOO_LARGE:'response_too_large', RESOURCE_VERSION_REQUIRED:'version_required',
+  STALE_SOURCE:'stale_source', SOURCE_OBSERVATION_STALE:'stale_source',
+  TRANSPORT_LOOKUP_LIMIT:'lookup_limit', RESOURCE_SCAN_DEADLINE:'scan_deadline',
   INVALID_QUERY: 'invalid_query', INVALID_INPUT: 'invalid_query', INVALID_ID: 'invalid_query',
   NOT_FOUND: 'not_found', RATE_LIMITED: 'rate_limited', SEEHOUSE_RATE_LIMITED: 'provider_rate_limited',
   UPSTREAM_TIMEOUT: 'provider_timeout', UPSTREAM_UNAVAILABLE: 'provider_unavailable',
@@ -181,7 +200,7 @@ export function inspectResponse(raw: string, op: Operation, status: number) {
   const data = object(payload.data);
   const propertyRows = pack === 'seehouse' ? [data.candidates,data.listings,data.events].find(Array.isArray) : (op.operation==='racing'||op.operation.startsWith('hk_racing_')) ? [data.results,data.appearances].find(Array.isArray) : undefined;
   const items = Array.isArray(propertyRows) ? propertyRows.length : Array.isArray(data.items) ? data.items.length : Array.isArray(payload.items) ? payload.items.length : payload.data && Array.isArray(payload.provenance) ? 1 : null;
-  return {op:next,outcome:inspected ? 'ok' : 'uninspected',items,category:!inspected ? 'uninspected' : data.selectionRequired === true && items === 0 ? 'selection_required' : items === 0 ? 'empty_result' : 'ok'};
+  return {op:next,outcome:inspected ? 'ok' : 'uninspected',items,category:!inspected ? 'uninspected' : payload.selectionRequired || data.selectionRequired === true && items === 0 ? 'selection_required' : items === 0 && !payload.connected ? 'empty_result' : 'ok'};
 }
 
 export function meterResponse(response: Response, op: Operation, bytesIn: number, started: number, save: (op: Operation,status:number,outcome:string,bytesIn:number,bytesOut:number,items:number|null,duration:number,category:string)=>void) {

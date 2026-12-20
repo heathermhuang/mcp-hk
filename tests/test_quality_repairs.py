@@ -845,3 +845,27 @@ async def test_unresolved_choice_is_not_a_validation_or_deadline(tmp_path):
     receipt = await RefreshQueue(s.resources.catalogue).run(s.resources, 1, 5)
     assert receipt["failed"] == 1 and not receipt["deadlineReached"]
     assert receipt["outcomeCounts"] == {"REVIEW_SELECTION_REQUIRED": 1}
+
+
+def test_catalogue_burst_shares_early_slots_and_lends_unused_capacity(tmp_path):
+    s, rows = service_with_resources(tmp_path, count=24)
+    now = time.time()
+    with s.store.connect() as db:
+        db.executemany(
+            "INSERT INTO resource_checks(id,status,checked,validated) VALUES (?,'queryable',?,?)",
+            [(r["id"], now - 172800, now - 172800) for r in rows[16:]],
+        )
+    queue = RefreshQueue(s.resources.catalogue)
+    first = queue.due(8, now)
+    assert [r["status"] for r in first] == [
+        None,
+        "queryable",
+        "queryable",
+        "queryable",
+    ] * 2
+    assert first == queue.due(8, now)
+    assert len({r["id"] for r in queue.due(24, now)}) == 24
+    assert (
+        s.resources.catalogue.coverage()["validationFreshness"]["overdueAcceptedCount"]
+        == 8
+    )

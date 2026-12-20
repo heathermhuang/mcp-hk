@@ -567,6 +567,9 @@ class CatalogueStore:
             )
         for item in items:
             item["capabilities"] = self.capability(item["id"], generation)
+            guide = search_ranking.query_guide(item)
+            if guide:
+                item["queryGuide"] = guide
             p = transport.profile(item)
             item["validation"]["freshness"] = freshness(
                 self.dataset(item["datasetId"], generation),

@@ -886,6 +886,19 @@ class TransportSearch:
                 "totalMatched": reference_count,
                 "expandedCandidateCount": len(candidates),
                 "referenceCandidateCount": reference_count,
+                "nextStep": (
+                    "Search each endpoint with hk_transport_stop_search and select exact td:stop:<stopId> values. Only direct routes are covered."
+                    if not candidates
+                    else (
+                        "Choose exact board and alight stops and one operator, then use includeArrivals=true to check live departures."
+                        if not query.includeArrivals
+                        else (
+                            "Narrow to an operator and exact stops. Unchecked or expired predictions cannot rule out service."
+                            if not complete
+                            else None
+                        )
+                    )
+                ),
                 "candidateMeaning": "Reference routes expanded into discovered operator service/route variants where joined; failed expansion retains one unknown reference.",
                 "totalDepartureChoices": len(presented),
                 "originCandidates": origins[:10],

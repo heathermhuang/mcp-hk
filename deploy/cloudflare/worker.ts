@@ -114,7 +114,8 @@ export class McpContainer extends Container<Env> {
   }
 
   attributionReport(days: number) {
-    return this.attributionStore().report(days);
+    const now = Date.now();
+    return {...this.attributionStore().report(days,now), mcpTraffic:new UsageStore(this.ctx.storage.sql).mcpTraffic(days,now)};
   }
 
   private usageSnapshot?: {until: number; report: ReturnType<UsageStore['publicReport']>};
