@@ -17,6 +17,13 @@ case "$kind" in daily|qualification) ;; *) exit 2;; esac
 exec 9>"${MCP_HK_MAINTENANCE_LOCK:-/run/lock/mcp-hk-official-maintenance.lock}"
 flock -n 9 || { echo 'Official maintenance skipped: another owning host job'; exit 0; }
 [ -s /etc/mcp-hk-curated/official-uploader.json ] || { echo 'Offsite capability not installed'; exit 1; }
+admission=0
+python3 deploy/curated/offsite-budget.py || admission=$?
+if [ "$admission" -eq 75 ]; then
+ echo 'Offsite upload deferred until next UTC budget. Existing recovery evidence retained.'
+ exit 0
+fi
+[ "$admission" -eq 0 ] || exit "$admission"
 python3 deploy/curated/expire-local.py --apply
 [ "$(df -Pk /srv/mcp-hk-curated | awk 'NR==2 {print $4}')" -ge 10485760 ] || exit 1
 [ "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -ge 1048576 ] || exit 1
