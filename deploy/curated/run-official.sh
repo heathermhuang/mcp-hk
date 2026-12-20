@@ -11,6 +11,7 @@ case "$mode" in freshness|backfill|addresses|publish|plan) ;; *) exit 2;; esac
 if [ "$mode" = backfill ] && systemctl is-active --quiet mcp-hk-official.service; then echo 'Backfill skipped: freshness unit owns the window'; exit 0; fi
 exec 9>"${MCP_HK_MAINTENANCE_LOCK:-/run/lock/mcp-hk-official-maintenance.lock}"
 flock -n 9 || { echo 'Official maintenance skipped: another owning host job'; exit 0; }
+if [ "$mode" != plan ]; then python3 deploy/curated/expire-local.py --apply; fi
 available=$(df -Pk /srv/mcp-hk-curated | awk 'NR==2 {print $4}')
 [ "$available" -ge 10485760 ] || { echo 'Official ingestion blocked: less than 10 GiB free'; exit 1; }
 memory=$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)

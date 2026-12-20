@@ -604,3 +604,16 @@ legacy clients. Never roll back accepted source facts to hide a UI failure.
 The five-person, nontechnical find/filter/share pilot remains separate: target four
 unaided completions, with source/current-vs-historical understanding for all five.
 Record real outcomes and small-sample limitations; do not infer them from automation.
+
+### Company logical dump retention
+
+The company collector and uploader run `deploy/curated/expire-local.py --apply`
+under the existing exclusive maintenance lock before checking the free-space
+reserve. A blocked collector can therefore recover as local dumps age out.
+The script checks the active checksum and two newer valid copies before
+expiring up to 16 local pairs older than 30 full days (31 days, matching the
+previous find policy). Missing or mismatched checksums are preserved. For a
+read-only count, run the script without `--apply` under the same lock.
+This applies only to official-backups, never official-offsite, restore evidence,
+database contents or object storage. On recovery, check the host reserve again
+and verify fresh collection, upload and independent restore receipts separately.
