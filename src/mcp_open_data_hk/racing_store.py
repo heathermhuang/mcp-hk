@@ -100,7 +100,15 @@ def validate_snapshot(payload):
             for kind in ("horse", "jockey", "trainer"):
                 p = f[kind]
                 if (
-                    p["id"] != "hkjc:" + kind + ":" + p["sourceId"]
+                    p is None
+                    and kind == "jockey"
+                    and f["placingRaw"] == "WV"
+                    and f["status"] == "withdrawn"
+                ):
+                    continue
+                if (
+                    not isinstance(p, dict)
+                    or p["id"] != "hkjc:" + kind + ":" + p["sourceId"]
                     or not p["name"]
                     or len(p["name"]) > 200
                 ):
@@ -742,14 +750,46 @@ class RacingStore(ResultsStore):
             return {"state": "unchanged"}
         return self.calendar(now.year, now.month, client)
 
-    def advance(self, max_requests=1, client=None):
+    def retry_isolated_meeting(self, attempt, transform, client=None):
+        files = Path(__file__).parent / "curated" / "racing"
+        digest = hashlib.sha256(
+            (files / "public_results.py").read_bytes()
+            + (files / "normalize.py").read_bytes()
+        ).hexdigest()
+        if digest != transform:
+            raise RacingRejected("DEVELOPMENT_FIX_CHECKSUM_MISMATCH")
+        with self.connect() as db:
+            proof = db.execute(
+                "SELECT value FROM racing_control WHERE key=?",
+                (f"isolated-meeting:{attempt}",),
+            ).fetchone()
+            if not proof:
+                raise RacingRejected("ISOLATION_RECEIPT_REQUIRED")
+            record = json.loads(proof["value"])
+            if (
+                record["code"] != "PUBLIC_PARTICIPANT_ID_REQUIRED"
+                or record["parserSha256"] == digest
+            ):
+                raise RacingRejected("REVISED_IDENTITY_PARSER_REQUIRED")
+            target = (record["day"], record["venue"])
+        return self.advance(40, client, isolated=target)
+
+    def advance(self, max_requests=1, client=None, *, isolated=None):
         blocked = self.before_source()
         if blocked:
             return blocked
         with self.connect() as db:
-            job = db.execute(
-                "SELECT * FROM racing_queue WHERE state IN ('pending','partial','refresh') ORDER BY day DESC,venue LIMIT 1"
-            ).fetchone()
+            if isolated:
+                job = db.execute(
+                    "SELECT * FROM racing_queue WHERE day=? AND venue=? AND state='held' AND error='PUBLIC_PARTICIPANT_ID_REQUIRED'",
+                    isolated,
+                ).fetchone()
+                if not job:
+                    raise RacingRejected("ISOLATED_MEETING_NOT_HELD")
+            else:
+                job = db.execute(
+                    "SELECT * FROM racing_queue WHERE state IN ('pending','partial','refresh') ORDER BY day DESC,venue LIMIT 1"
+                ).fetchone()
         if not job:
             return {"state": "unchanged"}
         try:

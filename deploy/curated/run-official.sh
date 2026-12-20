@@ -40,7 +40,7 @@ fi
 receipt=$(mktemp)
 trap 'rm -f "$receipt"' EXIT HUP INT TERM
 result=0
-docker run --rm --memory 512m --cpus 1 --network curated_default --env-file /etc/mcp-hk-curated/owner.env "$image" python -m mcp_open_data_hk.curated.official_ingest "$mode" --scheduled-for "$stamp" --address-limit "$address_limit" > "$receipt" || result=$?
+docker run --rm --memory 512m --cpus 1 --network curated_default --env-file /etc/mcp-hk-curated/owner.env --mount "type=bind,src=$(pwd -P)/src,dst=/release,readonly" -e PYTHONPATH=/release -e PYTHONDONTWRITEBYTECODE=1 "$image" python -m mcp_open_data_hk.curated.official_ingest "$mode" --scheduled-for "$stamp" --address-limit "$address_limit" > "$receipt" || result=$?
 python3 - "$receipt" <<'PY'
 import json,sys
 try:

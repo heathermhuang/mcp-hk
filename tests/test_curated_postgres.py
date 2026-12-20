@@ -1673,3 +1673,56 @@ def test_health_followup_compares_recovery_checkpoint_without_writing_it(model):
             ).fetchone()
             == before
         )
+
+
+def test_identical_truncated_errors_rotate_without_mutating_evidence(model):
+    from datetime import datetime, timedelta, timezone
+    from psycopg.rows import dict_row
+    from psycopg.types.json import Jsonb
+    from mcp_open_data_hk.curated import official_state as state
+    from mcp_open_data_hk.curated.official_address_queue import targets
+
+    _, _, _, _, owner = model
+    at = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    with connect(owner, autocommit=True, row_factory=dict_row) as c:
+        state.migrate(c)
+        for i in range(2):
+            job = state.begin_job(
+                c, "addresses", (at - timedelta(days=16 - i * 7)).isoformat()
+            )
+            for entity in [
+                "cr:foreign:00000001",
+                "cr:foreign:00000002",
+                "cr:foreign:00000003",
+                "cr:local:00000004",
+            ]:
+                c.execute(
+                    "INSERT INTO curated.official_address_queue(entity_id,last_attempt,next_due,outcome) VALUES(%s,%s,%s,'SOURCE_HTTP_400') ON CONFLICT DO NOTHING",
+                    (entity, at - timedelta(days=9), at),
+                )
+                sha = "b" * 64 if i and entity.endswith("3") else "a" * 64
+                c.execute(
+                    "INSERT INTO curated.official_address_checks(job_id,entity_id,outcome,receipt) VALUES(%s,%s,'SOURCE_HTTP_400',%s)",
+                    (
+                        job,
+                        entity,
+                        Jsonb(dict(sha256=sha, bytes=4096, bodyTruncated=True)),
+                    ),
+                )
+        selected = [x["entity_id"] for x in targets(c, 10, at=at)]
+        assert selected == [
+            "cr:foreign:00000001",
+            "cr:foreign:00000003",
+            "cr:local:00000004",
+        ]
+        c.execute(
+            "UPDATE curated.official_address_queue SET next_due=%s WHERE entity_id='cr:foreign:00000001'",
+            (at + timedelta(days=7),),
+        )
+        assert targets(c, 10, at=at)[0]["entity_id"] == "cr:foreign:00000002"
+        assert (
+            c.execute(
+                "SELECT count(*) AS n FROM curated.official_address_checks WHERE outcome='SOURCE_HTTP_400'"
+            ).fetchone()["n"]
+            == 8
+        )

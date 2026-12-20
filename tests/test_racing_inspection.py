@@ -336,3 +336,61 @@ def test_isolation_keeps_incomplete_meeting_and_charge_and_rejects_http_hold(mod
             r[0] for r in db.execute("SELECT state FROM racing_queue ORDER BY day")
         ] == ["held", "partial"]
         assert db.execute("SELECT count(*) FROM racing_accepted").fetchone()[0] == 0
+
+
+def test_isolated_meeting_retry_requires_new_parser_and_targets_only_that_day(
+    model, monkeypatch
+):
+    from pathlib import Path
+    from mcp_open_data_hk.curated.racing import public_results, normalize
+    from test_racing_prototype import client
+
+    store, old, _ = model
+    monkeypatch.delenv("MCP_HK_EDGE_MODE")
+    monkeypatch.setattr(
+        "mcp_open_data_hk.curated.racing.prototype_store.time.sleep", lambda _: None
+    )
+    sha = hashlib.sha256(
+        Path(public_results.__file__).read_bytes()
+        + Path(normalize.__file__).read_bytes()
+    ).hexdigest()
+    with pytest.raises(RacingRejected, match="CHECKSUM"):
+        store.retry_isolated_meeting(old, "0" * 64)
+    with pytest.raises(RacingRejected, match="ISOLATION_RECEIPT_REQUIRED"):
+        store.retry_isolated_meeting(old, sha)
+    with store.connect() as db:
+        db.execute(
+            "UPDATE racing_attempts SET state='meeting_held',error='PUBLIC_PARTICIPANT_ID_REQUIRED' WHERE id=?",
+            (old,),
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-10-21','HV','held','PUBLIC_PARTICIPANT_ID_REQUIRED',0)"
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-11-01','ST','pending',NULL,0)"
+        )
+        db.execute(
+            "INSERT INTO racing_control VALUES(?,?)",
+            (
+                f"isolated-meeting:{old}",
+                json.dumps(
+                    {
+                        "day": "2026-10-21",
+                        "venue": "HV",
+                        "code": "PUBLIC_PARTICIPANT_ID_REQUIRED",
+                        "parserSha256": "f" * 64,
+                    }
+                ),
+            ),
+        )
+    assert store.retry_isolated_meeting(old, sha, client())["state"] == "staged"
+    with store.connect() as db:
+        assert (
+            db.execute(
+                "select state from racing_queue where day='2026-11-01'"
+            ).fetchone()[0]
+            == "pending"
+        )
+        assert db.execute("select count(*) from racing_accepted").fetchone()[0] == 0
+    with pytest.raises(RacingRejected, match="ISOLATED_MEETING_NOT_HELD"):
+        store.retry_isolated_meeting(old, sha, client())

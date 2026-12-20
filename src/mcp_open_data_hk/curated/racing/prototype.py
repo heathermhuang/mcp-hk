@@ -77,7 +77,10 @@ class PrototypeReader:
         for race in snapshot["races"]:
             for result in race["results"]:
                 for kind in ("horse", "jockey", "trainer"):
-                    if result[kind]["id"] == participant_id:
+                    if (
+                        result[kind] is not None
+                        and result[kind]["id"] == participant_id
+                    ):
                         identity = dict(result[kind], kind=kind)
                         appearances.append(
                             {

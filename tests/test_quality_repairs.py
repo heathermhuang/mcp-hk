@@ -772,3 +772,76 @@ def test_confirmed_source_recovery_removes_obsolete_failure_backoff(tmp_path):
         )
     assert policies[0]["failures"] == 0 and policies[0]["next_due"] == now + 300
     assert policies[1]["failures"] == 2 and policies[1]["next_due"] == now + 7200
+
+
+@pytest.mark.parametrize(
+    "source,parsed,expected",
+    [
+        (
+            {"recordPath": "BDMD12FDN", "sheet": "", "layer": None},
+            "features",
+            {"record_path": "BDMD12FDN"},
+        ),
+        (
+            {"recordPath": "section/table/data", "sheet": "", "layer": None},
+            "records",
+            {"record_path": "section/table/data"},
+        ),
+        ({"recordPath": "", "sheet": "", "layer": 0}, "features", {"layer": 0}),
+        (
+            {"recordPath": "", "sheet": "第一頁", "layer": None},
+            "rows",
+            {"sheet": "第一頁"},
+        ),
+        (
+            {"recordPath": "", "sheet": "", "layer": None, "parameterNames": ["date"]},
+            "dataSet",
+            {},
+        ),
+    ],
+)
+def test_review_replays_input_selection_only(tmp_path, source, parsed, expected):
+    s, rows = service_with_resources(tmp_path)
+    rid = rows[0]["id"]
+    s.resources.catalogue.accept(
+        rid,
+        "key",
+        [],
+        {"sourceSelection": source, "recordPath": parsed, "fields": []},
+        "digest",
+        {},
+    )
+    assert RefreshQueue(s.resources.catalogue).selectors(rid) == expected
+
+
+def test_legacy_census_csv_uses_adapter_default_only_for_census(tmp_path):
+    s, rows = service_with_resources(tmp_path)
+    rows[0][
+        "url"
+    ] = "https://www.censtatd.gov.hk/en/web_table.html?id=110-01001&download_csv=1"
+    s.resources.catalogue.publish([s.resources.catalogue.dataset("sample")], rows, {})
+    q = RefreshQueue(s.resources.catalogue)
+    for row in rows:
+        s.resources.catalogue.accept(
+            row["id"],
+            row["id"],
+            [],
+            {"recordPath": "dataSet", "fields": []},
+            "hash",
+            {},
+        )
+    assert q.selectors(rows[0]["id"]) == {}
+    assert q.selectors(rows[1]["id"]) == {"record_path": "dataSet"}
+
+
+@pytest.mark.asyncio
+async def test_unresolved_choice_is_not_a_validation_or_deadline(tmp_path):
+    s, _ = service_with_resources(tmp_path, count=1)
+
+    async def missing(rid, **kwargs):
+        return {"structuredQueryable": False, "selectionRequired": "parameters"}
+
+    s.resources.schema = missing
+    receipt = await RefreshQueue(s.resources.catalogue).run(s.resources, 1, 5)
+    assert receipt["failed"] == 1 and not receipt["deadlineReached"]
+    assert receipt["outcomeCounts"] == {"REVIEW_SELECTION_REQUIRED": 1}

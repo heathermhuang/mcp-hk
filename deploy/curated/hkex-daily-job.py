@@ -56,6 +56,12 @@ def runner(image, *args, expected_failure=False):
         "curated_default",
         "--env-file",
         ENV,
+        "--mount",
+        f"type=bind,src={Path(__file__).resolve().parents[2] / 'src'},dst=/release,readonly",
+        "-e",
+        "PYTHONPATH=/release",
+        "-e",
+        "PYTHONDONTWRITEBYTECODE=1",
         "--entrypoint",
         "python",
         image,
@@ -333,15 +339,22 @@ def prune_own_files():
 def scheduled_occurrence(trigger, uptime, current):
     """Typed systemd microseconds, never its human-formatted timespan display."""
     matched = re.fullmatch(r"t ([0-9]+)", trigger)
-    recent = matched and 0 < int(matched[1]) <= uptime and uptime - int(matched[1]) < 60_000_000
+    recent = (
+        matched
+        and 0 < int(matched[1]) <= uptime
+        and uptime - int(matched[1]) < 60_000_000
+    )
     if not recent:
         return "manual", current.isoformat()
     occurrences = [
-        (current - timedelta(days=offset)).replace(hour=hour,minute=20,second=0,microsecond=0)
-        for offset in (0,1) for hour in (1,5,9,10,14)
+        (current - timedelta(days=offset)).replace(
+            hour=hour, minute=20, second=0, microsecond=0
+        )
+        for offset in (0, 1)
+        for hour in (1, 5, 9, 10, 14)
     ]
     stamp = max(value for value in occurrences if value <= current)
-    return "timer", stamp.isoformat().replace("+00:00","Z")
+    return "timer", stamp.isoformat().replace("+00:00", "Z")
 
 
 def main():
@@ -361,14 +374,19 @@ def main():
     # Timer evidence is recorded separately from an ordinary operator start.
     trigger = subprocess.check_output(
         [
-            "busctl", "get-property", "org.freedesktop.systemd1",
+            "busctl",
+            "get-property",
+            "org.freedesktop.systemd1",
             "/org/freedesktop/systemd1/unit/mcp_2dhk_2dhkex_2ddaily_2etimer",
-            "org.freedesktop.systemd1.Timer", "LastTriggerUSecMonotonic",
+            "org.freedesktop.systemd1.Timer",
+            "LastTriggerUSecMonotonic",
         ],
         text=True,
     ).strip()
     uptime = int(float(Path("/proc/uptime").read_text().split()[0]) * 1e6)
-    provenance, scheduled_for = scheduled_occurrence(trigger, uptime, datetime.now(timezone.utc))
+    provenance, scheduled_for = scheduled_occurrence(
+        trigger, uptime, datetime.now(timezone.utc)
+    )
     collected = runner(
         image,
         "collect",

@@ -641,3 +641,39 @@ last verified restore. The gateway still enforces its own read and write quotas.
 When two exceptional recovery uploads use the daily budget before the ordinary
 timer, schedule one qualification after midnight UTC and before the prior
 24-hour recovery window closes. Retain the ordinary 05:17 UTC timer.
+
+### P0 and P1 recovery plan, 20 December 2026
+
+1. Check the accepted company pointer, the verified offsite restore and the
+   102 staged or published weekly pairs separately. Preserve one public version
+   per UTC day. Use the next eligible publication and verify the newly visible
+   coverage date through the API and a pinned company search. Never count a
+   staging receipt as a publication. Confirm that host maintenance remains on
+   the intended immutable checkout and that the daily budget guard still runs.
+2. Verify the queue on a restored production copy. Policy source-review-12
+   replays sourceSelection, not the parsed output path. Legacy Census table
+   links default to the adapter's built-in dataSet path. Reopen only stale
+   non-source cooldowns on previously queryable data. Leave actual source
+   holds, daily quotas and per-host concurrency intact. Record aggregate outcome
+   counts and check both overdue counts and actual validations after deployment.
+3. Run the normal coordinated release. Verify both policy versions, MCP and
+   HTTP queries, the five schedules and a new isolated restore. Monitor
+   schedule failures separately from access restrictions and missed deadlines.
+4. A manual HKEX summary review needs a new approval digest and the exact
+   inspection ledger ID. Under the source writer lock, use collect with manual
+   provenance, lookback=1 and summary_review containing ledger_id and
+   approval_sha. Only an unchanged, fully inspected legacy redirect is eligible.
+   The filing path remains excluded. Allow one menu and the four current
+   reports. Stop on unexpected responses, never follow redirects and never
+   repeat a claimed inspection. If staged, the normal host job must restore,
+   qualify and publish the candidate before backing up the accepted pointer.
+5. Preserve unresolved company addresses. Two consecutive identical truncated
+   HTTP 400 receipts allow only the oldest due retry per registry scope and
+   response fingerprint in a batch. Independent priority, refresh and new
+   identity reads remain eligible. A successful exact response is still
+   mandatory to publish an address.
+6. For an isolated racing meeting, retry_isolated_meeting requires the recorded
+   attempt and the changed parser's transformSha256. Preserve the earlier error.
+   The WV withdrawal marker may have an unlinked three-dash jockey value only
+   when both languages agree. All other participant, result, budget, capture,
+   checksum and publication requirements still apply.

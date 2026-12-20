@@ -321,6 +321,12 @@ def register_operations(app, service):
                         body["attempt"],
                         body["transformSha256"],
                     )
+                elif body.get("action") == "retry_isolated_meeting":
+                    await asyncio.to_thread(
+                        service.racing.store.retry_isolated_meeting,
+                        body["attempt"],
+                        body["transformSha256"],
+                    )
                 elif body.get("action") == "reconcile_parser":
                     await asyncio.to_thread(
                         service.racing.store.reconcile_parser_fix,
