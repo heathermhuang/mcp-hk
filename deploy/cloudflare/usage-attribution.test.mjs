@@ -92,3 +92,20 @@ test('property measurement separates malformed IDs, missing buildings, provider 
   assert.equal(empty.outcome,'ok');
   assert.equal(empty.category,'empty_result');
 });
+
+test('selection, empty results, unconfirmed streams and failures stay distinct by traffic',()=>{
+  const {db,store}=sqlite();
+  const op={protocol:'mcp',operation:'hk_resource_schema',resource:'',dataset:'',sourceCalls:0};
+  const facts={traffic:'unmarked',client:'unknown',installation:null,evidence:'none'};
+  for(const [body,category] of [[{selectionRequired:'parameters'},'selection_required'],[{items:[]},'empty_result'],[{items:[],connected:{}},'ok'],[{error:{code:'INVALID_RECORD_PATH'}},'invalid_record_path']]){
+    assert.equal(inspectResponse(JSON.stringify({result:{structuredContent:body}}),op,200).category,category);
+    store.record('mcp',op.operation,facts,category,now);
+  }
+  store.record('mcp','unclassified_tool',facts,'error',now);
+  store.record('mcp',op.operation,facts,'cancelled',now);
+  store.record('mcp',op.operation,{...facts,traffic:'operator_test'},'error',now);
+  const report=store.report(7,now);
+  assert.equal(report.independentUsage,null);
+  assert.deepEqual({...report.toolActivity.find(r=>r.traffic==='unmarked')},{traffic:'unmarked',attempts:5,unknownClient:5,ok:1,empty:1,needsSelection:1,failed:1,unconfirmed:1});
+  db.close();
+});

@@ -448,7 +448,7 @@
     "mcpExample": "hk_transport_stop_search({\"q\":\"Lan Kwai Fong\",\"limit\":5})",
     "status": "/sources#mhk-feed-status",
     "path": "/coverage?q=transport&access=sources",
-    "keywords": "transport bus Citybus CTB KMB LWB MTR minibus ferry stops routes arrivals ETA timetables 交通 巴士 城巴 九巴 港鐵 小巴 渡輪 車站 路線 到站 時間表",
+    "keywords": "transport bus Citybus CTB KMB LWB MTR minibus ferry stops routes arrivals ETA timetables 交通 巴士 巴士到站時間 巴士路線 城巴 九巴 港鐵 小巴 渡輪 車站 路線 到站 時間表",
     "action": {
       "en": "Look up bus stops and routes",
       "zh-Hant": "查巴士站及路線"

@@ -127,3 +127,12 @@ test('private errors and HTTP families are bounded and omit raw queries',()=>{
  assert.equal(describeRequest(new Request('https://mcp.hk/api/v1/transport/journeys?q=secret')).operation,'transport');
  assert.equal(describeRequest(new Request('https://mcp.hk/api/v1/secret')).operation,'other_api');
 });
+
+test('protocol setup, unclassified throttles and unknown tools never count as registered attempts',()=>{
+  const {usage,db}=store();
+  for(const [operation,outcome] of [['ping','ok'],['initialize','ok'],['tools/list','ok'],['other','rate_limited'],['other','ok'],['unclassified_tool','error'],['hk_resource_query','error']]){
+    usage.record({operation,protocol:'mcp',dataset:'',resource:'',sourceCalls:0},200,outcome,0,0,null,1);
+  }
+  assert.deepEqual(usage.mcpTraffic(7),{registeredToolAttempts:1,unknownToolAttempts:1,setupAndPing:3,other:1,unclassifiedThrottles:1});
+  db.close();
+});

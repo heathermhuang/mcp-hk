@@ -152,3 +152,14 @@ prompt or a stored affirmative choice. Existing explicit refusals and DNT/GPC
 remain effective. Settings open only on request. Page paths exclude queries and
 fragments; API arguments and records never enter GA4. API usage accounting
 continues independently. No historic traffic is reconstructed.
+
+### Reading the private breakdown
+
+Compare mcpTraffic (all observed protocol requests in the UTC window) with
+toolActivity (registered attempts since attribution began, split by marker).
+Unknown clients overlap outcomes. A selection prompt, confirmed empty page,
+failure and unconfirmed stream are distinct. Some older categories predate
+these distinctions. Unclassified throttles may occur before reading a body.
+Do not attribute them to a particular tool. Installations cover voluntary
+linked activity across measured operations, including building lookups.
+independentUsage stays null without separate evidence.

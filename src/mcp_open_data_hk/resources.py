@@ -1832,7 +1832,17 @@ class Resources:
             }
             if (set(filters or {}) | set(fields or []) | set(text_filters)) - names:
                 raise DomainError(
-                    "UNKNOWN_FIELD", "Inspect schema for exact source field names", 400
+                    "UNKNOWN_FIELD",
+                    "Use hk_resource_schema with the same selectors. Check exact spelling and case. "
+                    + "Available fields include "
+                    + ", ".join(
+                        sorted(
+                            name
+                            for name in names
+                            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,49}", name)
+                        )[:12]
+                    ),
+                    400,
                 )
             typed = Predicates(
                 predicates or [], order_by or [], value["schema"], names, offset, limit

@@ -101,6 +101,49 @@ class RefreshQueue:
             )
             held = tuple(sorted(HELD))
             marks = ",".join("?" for _ in held)
+            # Only rank eligible IDs. A large weekly import must not displace
+            # every accepted source, even when the run stops at its deadline.
+            # Interleave one new resource with three accepted reviews. When
+            # either queue runs out, the other borrows all remaining slots.
+            rows = db.execute(
+                f"""
+                WITH eligible AS (
+                  SELECT r.id,p.interval,c.status,p.next_due,
+                         CASE WHEN COALESCE(c.status,'pending')='pending' THEN 0
+                              WHEN c.status IN ('queryable','document','stale') THEN 1
+                              ELSE 2 END AS cohort,
+                         (?-COALESCE(c.validated,c.checked,p.next_due-p.interval))/p.interval AS age
+                  FROM resource_review_policy p
+                  JOIN inventory_resources r ON r.id=p.id
+                  LEFT JOIN resource_checks c ON c.id=r.id
+                  LEFT JOIN resource_policies t ON t.id=r.id
+                  WHERE r.generation=? AND
+                    (p.next_due<=? OR (p.next_due<=? AND c.status IN ('queryable','document') AND p.failures=0))
+                    AND COALESCE(c.status,'pending') NOT IN ({marks}) AND t.ttl IS NULL
+                ), ranked AS (
+                  SELECT *,row_number() OVER (
+                    PARTITION BY cohort ORDER BY
+                      CASE WHEN cohort=1 AND interval<=21600 THEN 0 ELSE 1 END,
+                      age DESC,next_due,id
+                  ) AS position FROM eligible
+                ), chosen AS (
+                  SELECT *,CASE WHEN cohort=0 THEN (position-1)*4 ELSE position+(position-1)/3 END AS turn
+                  FROM ranked ORDER BY cohort=2,turn,cohort,id LIMIT ?
+                )
+                SELECT chosen.*,r.payload FROM chosen JOIN inventory_resources r
+                  ON r.generation=? AND r.id=chosen.id
+                ORDER BY cohort=2,turn,cohort,chosen.id
+                """,
+                (
+                    now,
+                    self.catalogue.head(),
+                    now,
+                    now + SCHEDULE_SECONDS,
+                    *held,
+                    batch,
+                    self.catalogue.head(),
+                ),
+            )
             return [
                 {
                     "id": r["id"],
@@ -108,17 +151,7 @@ class RefreshQueue:
                     "status": r["status"],
                     "host": urlsplit(unpack(r["payload"])["url"]).hostname,
                 }
-                for r in db.execute(
-                    f"SELECT r.id,r.payload,p.interval,c.status FROM resource_review_policy p JOIN inventory_resources r ON r.id=p.id LEFT JOIN resource_checks c ON c.id=r.id LEFT JOIN resource_policies t ON t.id=r.id WHERE r.generation=? AND (p.next_due<=? OR (p.next_due<=? AND c.status IN ('queryable','document') AND p.failures=0)) AND COALESCE(c.status,'pending') NOT IN ({marks}) AND t.ttl IS NULL ORDER BY CASE WHEN COALESCE(c.status,'pending')='pending' THEN 0 WHEN c.status IN ('queryable','document','stale') AND p.interval<=21600 THEN 1 WHEN c.status IN ('queryable','document','stale') THEN 2 ELSE 3 END,(?-COALESCE(c.validated,c.checked,p.next_due-p.interval))/p.interval DESC,p.next_due,r.id LIMIT ?",
-                    (
-                        self.catalogue.head(),
-                        now,
-                        now + SCHEDULE_SECONDS,
-                        *held,
-                        now,
-                        batch,
-                    ),
-                )
+                for r in rows
             ]
 
     def selectors(self, rid):
@@ -273,7 +306,7 @@ class RefreshQueue:
         receipt = {
             "generation": self.catalogue.head(),
             "policyVersion": REVISION,
-            "selection": "due_eligible_resources_by_relative_deadline",
+            "selection": "interleaved_due_resources_by_relative_deadline",
             "selected": len(selected),
             "processed": attempted,
             "failed": failures,
