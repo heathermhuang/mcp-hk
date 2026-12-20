@@ -60,7 +60,7 @@ test('private store reports marked traffic and returning opt-in installations wi
   store.record('mcp','hk_property_building',{...optIn,traffic:'operator_test',installation:null},'invalid_query',now);
   store.record('http','property_building',{...optIn,traffic:'privacy_opt_out',installation:null},'provider_timeout',now);
   const report = store.report(7,now);
-  assert.equal(report.clientTraffic.find(row=>row.protocol==='mcp' && row.traffic==='unmarked' && row.client==='claude').calls,2);
+  assert.equal(report.clientTraffic.find(row=>row.protocol==='mcp' && row.traffic==='unmarked' && row.client==='claude-code').calls,2);
   assert.equal(report.installations.distinct,1);
   assert.equal(report.installations.returning,1);
   assert.equal(report.installations.linkedCalls,2);
