@@ -24,6 +24,15 @@ export class RacingAdmission {
     this.sql.exec('INSERT INTO '+table+' VALUES(?,?)',reference,id);
     return {allowed:true,id,originalHoldRetained:true};
   }
+  isolateMeeting(id:string,parser:string){
+    if(!/^[a-f0-9]{32}$/.test(id)||!/^[a-f0-9]{64}$/.test(parser))throw Error('RACING_ISOLATION_INPUT');
+    const row=[...this.sql.exec('SELECT state,code,bytes FROM racing_admissions WHERE id=?',id)][0];
+    if(!row||row.code!=='PUBLIC_PARTICIPANT_ID_REQUIRED'||Number(row.bytes)!==MAX_BODY)throw Error('RACING_ISOLATION_REFUSED');
+    if(row.state==='meeting_held:'+parser)return {isolated:true};
+    if(row.state!=='held'||[...this.sql.exec("SELECT id FROM racing_admissions WHERE state IN ('pending','held') AND id<>? LIMIT 1",id)].length)throw Error('RACING_ISOLATION_REFUSED');
+    this.sql.exec("UPDATE racing_admissions SET state=? WHERE id=? AND state='held'",'meeting_held:'+parser,id);
+    return {isolated:true};
+  }
   reviewArchiveRedirect(id:string,inspectionId:string,evidence:string){
     if(!/^[a-f0-9]{32}$/.test(id)||!/^[a-f0-9]{32}$/.test(inspectionId)||!/^[a-f0-9]{64}$/.test(evidence))throw new Error('RACING_REDIRECT_REVIEW_INPUT');
     this.sql.exec('CREATE TABLE IF NOT EXISTS racing_redirect_reviews(reference_id TEXT PRIMARY KEY,inspection_id TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,original_code TEXT NOT NULL,original_bytes INTEGER NOT NULL)');

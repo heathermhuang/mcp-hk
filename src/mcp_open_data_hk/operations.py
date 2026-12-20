@@ -63,24 +63,32 @@ def checkpoint(database: str, compresslevel=6) -> tuple[Path, str]:
                 ):
                     if table not in tables:
                         continue
-                    rows = destination.execute(
-                        f"SELECT rowid,{column} FROM {table} WHERE {column} IS NOT NULL"
-                    ).fetchall()
-                    for rowid, payload in rows:
-                        if isinstance(payload, bytes):
-                            # Preserve the prior corruption/UTF-8 rejection.
-                            decoded = zlib.decompress(payload).decode("utf-8")
-                            if not compressed:
+                    # Bound memory independently of inventory size. Keyset
+                    # pagination avoids mutating an open SQLite result cursor.
+                    cursor = 0
+                    while True:
+                        rows = destination.execute(
+                            f"SELECT rowid,{column} FROM {table} WHERE rowid>? AND {column} IS NOT NULL ORDER BY rowid LIMIT 256",
+                            (cursor,),
+                        ).fetchall()
+                        if not rows:
+                            break
+                        cursor = rows[-1][0]
+                        metadata_present = True
+                        for rowid, payload in rows:
+                            if isinstance(payload, bytes):
+                                # Preserve the prior corruption/UTF-8 rejection.
+                                decoded = zlib.decompress(payload).decode("utf-8")
+                                if not compressed:
+                                    destination.execute(
+                                        f"UPDATE {table} SET {column}=? WHERE rowid=?",
+                                        (decoded, rowid),
+                                    )
+                            elif compressed:
                                 destination.execute(
                                     f"UPDATE {table} SET {column}=? WHERE rowid=?",
-                                    (decoded, rowid),
+                                    (zlib.compress(payload.encode("utf-8")), rowid),
                                 )
-                        elif compressed:
-                            destination.execute(
-                                f"UPDATE {table} SET {column}=? WHERE rowid=?",
-                                (zlib.compress(payload.encode("utf-8")), rowid),
-                            )
-                    metadata_present = metadata_present or bool(rows)
                 if metadata_present:
                     destination.commit()
                     destination.execute("VACUUM")
@@ -103,6 +111,10 @@ def checkpoint(database: str, compresslevel=6) -> tuple[Path, str]:
                             capture, arcname="captures/" + capture.name, recursive=False
                         )
 
+            # Large production backups already exceed the fast-path target.
+            # Avoid a full redundant tar pass on every scheduled review.
+            if compresslevel == 1 and raw.stat().st_size >= 350_000_000:
+                compresslevel = 6
             pack(compresslevel)
             if compresslevel == 1 and packed.stat().st_size > min(
                 FAST_COMPRESSION_TARGET, MAX_BACKUP
@@ -112,7 +124,11 @@ def checkpoint(database: str, compresslevel=6) -> tuple[Path, str]:
                 pack(6)
             if packed.stat().st_size > MAX_BACKUP:
                 raise ValueError("Checkpoint exceeds storage transfer limit")
-            digest = hashlib.sha256(packed.read_bytes()).hexdigest()
+            hasher = hashlib.sha256()
+            with packed.open("rb") as archive:
+                for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+                    hasher.update(chunk)
+            digest = hasher.hexdigest()
             return packed, digest
         except Exception:
             packed.unlink(missing_ok=True)
@@ -298,6 +314,12 @@ def register_operations(app, service):
                 elif body.get("action") == "calendar":
                     await asyncio.to_thread(
                         service.racing.store.calendar, body["year"], body["month"]
+                    )
+                elif body.get("action") == "isolate_incomplete_meeting":
+                    await asyncio.to_thread(
+                        service.racing.store.isolate_incomplete_meeting,
+                        body["attempt"],
+                        body["transformSha256"],
                     )
                 elif body.get("action") == "reconcile_parser":
                     await asyncio.to_thread(

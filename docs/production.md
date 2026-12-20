@@ -617,3 +617,19 @@ read-only count, run the script without `--apply` under the same lock.
 This applies only to official-backups, never official-offsite, restore evidence,
 database contents or object storage. On recovery, check the host reserve again
 and verify fresh collection, upload and independent restore receipts separately.
+
+### Scheduled review diagnostics and partial racing coverage
+
+The private diagnostics response keeps the 20 most recent scheduler issues.
+A tick that finds a confirmed live lease returns deferred and leaves pending
+work intact. Other exceptions remain failures. Large checkpoint builds process
+inventory metadata in 256-row batches and stream the archive checksum.
+
+For a completed results response rejected specifically for an absent public
+participant ID, the operator may submit `isolate_incomplete_meeting` through
+the existing authenticated racing operation with the exact attempt and the
+SHA-256 of the deployed public_results.py and normalize.py bytes, in that
+order. Both ledgers must identify the same parser rejection. The incomplete
+meeting stays held and visible, its charge and failure remain recorded, and
+only meetings blocked by the shared hold are resumed. No provider request is
+made by isolation. HTTP denials, unknown attempts and missing receipts block it.

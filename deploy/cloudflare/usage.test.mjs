@@ -117,3 +117,13 @@ test('public usage exposes only aggregate results and ranks tools over completed
   assert.equal(afterMidnight.days.at(-1).calls, null);
   assert.deepEqual(afterMidnight.topTools[7][0], {name: 'hk_restaurant_search', calls: 12});
 });
+
+test('private errors and HTTP families are bounded and omit raw queries',()=>{
+ for(const [code,category] of Object.entries({RESOURCE_NOT_FOUND:'resource_not_found',UNKNOWN_FIELD:'unknown_field',SCHEMA_DRIFT:'schema_drift',INVALID_FILTER:'invalid_filter',RESOURCE_VERSION_CHANGED:'version_changed',ARBITRARY_PRIVATE:'error'})){
+  const result=inspectResponse(JSON.stringify({result:{isError:true,content:[{text:code+': private'}]}}),op,200);
+  assert.equal(result.category,category);assert.equal(result.outcome,'error');
+  assert.doesNotMatch(JSON.stringify(result),/private/i);
+ }
+ assert.equal(describeRequest(new Request('https://mcp.hk/api/v1/transport/journeys?q=secret')).operation,'transport');
+ assert.equal(describeRequest(new Request('https://mcp.hk/api/v1/secret')).operation,'other_api');
+});

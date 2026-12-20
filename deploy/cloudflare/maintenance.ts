@@ -83,3 +83,38 @@ export async function maintenanceResponse(app: Controller, pack: string, redact:
     return Response.json({error: {code: 'MAINTENANCE_FAILED', message}}, {status: 503, headers: {'Cache-Control': 'no-store'}});
   }
 }
+
+/** One hop for HTTP + www, preserving the path and query. */
+export function canonicalRedirect(url: URL) {
+  if (url.hostname === 'www.mcp.hk') return 'https://mcp.hk' + url.pathname + url.search;
+  if (url.protocol !== 'https:' && !['localhost','127.0.0.1'].includes(url.hostname)) {
+    return 'https://' + url.host + url.pathname + url.search;
+  }
+  return null;
+}
+
+/** Keep a bounded private record of failures even after the next good checkpoint. */
+export async function runScheduledTick(
+  storage: DurableObjectStorage, pack: string, scheduledAt: number, run: () => Promise<unknown>,
+) {
+  const start = Date.now();
+  try { return await run(); }
+  catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const lease = await storage.get<number>('maintenanceLease');
+    const deferred = message === 'Maintenance already running' && !!lease && lease > Date.now();
+    const reason = deferred ? 'busy' : message === 'DATA_RUNTIME_NOT_READY' ? 'not_ready'
+      : message === 'Maintenance failed; previous backup retained' ? 'maintenance_failed' : 'runtime_error';
+    const last = await storage.get<{status:string;attemptedAt?:string;error?:string}>('maintenanceStatus');
+    const failure = last?.status === 'failed' && Date.parse(last.attemptedAt || '') >= start
+      ? last.error : undefined;
+    const entry = {pack, scheduledAt, reason, leaseUntil:lease || null, elapsedMs:Date.now()-start, failure};
+    await storage.transaction(async txn => {
+      const issues = await txn.get<unknown[]>('recentScheduleIssues') || [];
+      await txn.put('recentScheduleIssues', [entry,...issues.slice(0,19)]);
+    });
+    // Infrequent work was already durably enqueued. No retry or lease change here.
+    if (deferred) return {status:'deferred',reason,leaseUntil:lease};
+    throw error;
+  }
+}

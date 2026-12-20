@@ -1199,3 +1199,56 @@ async def test_schema_exposes_bounded_workbook_choices_without_querying_records(
     assert result["sheetCount"] == 2 and result["recordCount"] is None
     rows, schema = parse(data.getvalue(), "XLSX", sheet="中文")
     assert schema["sheet"] == "中文" and rows == [{"value": "中文紀錄"}]
+
+
+@pytest.mark.asyncio
+async def test_shared_id_cache_uses_canonical_id_and_rejects_ambiguity(
+    resource_service, monkeypatch
+):
+    resources = resource_service.resources
+    catalogue = resources.catalogue
+    alias = "a" * 32
+    row = dict(catalogue.resource("r1"), aliases=[{"shared_id": alias}])
+    dataset = catalogue.dataset("sample")
+    catalogue.publish([dataset], [row], {})
+
+    async def fetch(url, headers=None):
+        return b"id,name\n1,first\n2,second\n", {}, url, 200
+
+    monkeypatch.setattr("mcp_open_data_hk.resources.fetch", fetch)
+    first = await resources.query(alias, limit=1)
+    assert first["resource"]["id"] == "r1"
+    assert (await resources.schema(alias))["resource"]["id"] == "r1"
+    assert catalogue.check("r1")["status"] == "queryable"
+    assert not catalogue.check(alias).get("validated")
+    assert (await resources.query("r1", offset=1, version=first["meta"]["version"]))[
+        "data"
+    ]["items"][0]["name"] == "second"
+    catalogue.publish([dataset], [row, dict(row, id="r2")], {})
+    with pytest.raises(DomainError, match="AMBIGUOUS_RESOURCE_ID"):
+        await resources.query(alias)
+    catalogue.publish([dataset], [row, dict(row, id=alias, aliases=[])], {})
+    assert catalogue.resource(alias)["id"] == alias
+
+
+def test_td_parking_optional_field_is_exactly_scoped():
+    from mcp_open_data_hk.source_contracts import annotate, comparable_fields
+
+    resource = dict(
+        datasetId="hk-td-tis_5-real-time-parking-vacancy-data",
+        url="https://resource.data.one.gov.hk/td/carpark/basic_info_all.json",
+        format="JSON",
+    )
+    rows = [dict(park_id="001", is_auto_park="Y")]
+    schema = {"fields": [{"name": key, "types": ["string"]} for key in rows[0]]}
+    other = dict(schema)
+    annotate(dict(resource, url=resource["url"] + "?other"), rows, other)
+    assert "sourceContract" not in other
+    annotate(resource, rows, schema)
+    contract = schema["sourceContract"]["id"]
+    assert comparable_fields(schema, contract) == [schema["fields"][0]]
+    assert rows[0]["is_auto_park"] == "Y"
+    with pytest.raises(DomainError, match="SOURCE_SCHEMA_CHANGED"):
+        annotate(resource, [dict(park_id="001", is_auto_park=1)], schema)
+    schema["fields"].append({"name": "unexpected", "types": ["number"]})
+    assert len(comparable_fields(schema, contract)) == 2

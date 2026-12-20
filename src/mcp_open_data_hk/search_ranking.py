@@ -10,12 +10,49 @@ import unicodedata
 # Existing qualified HKO measurement shortcuts; aliases describe a task, not
 # translated source metadata or a new semantic/source binding.
 TASK_ALIASES = {
+    "hk-td-tis_5-real-time-parking-vacancy-data": [
+        "car park vacancies",
+        "real time parking availability",
+        "parking vacancy",
+        "carpark availability",
+        "parking spaces available",
+        "即時停車場空位",
+        "停車場車位空缺",
+        "停車場空位",
+    ],
+    "hk-dpo-datagovhk1-carpark-info-vacancy": [
+        "car park vacancy",
+        "parking vacancies",
+        "car park availability",
+        "carpark info",
+        "停車場資訊",
+        "停車場空位",
+    ],
+    "hk-td-msd_1-metered-parking-spaces-data": [
+        "metered parking",
+        "parking meters",
+        "street parking",
+        "咪錶車位",
+        "路旁泊車位",
+    ],
+    "aahk-team1-flight-info": [
+        "flight arrivals",
+        "flight departures",
+        "airport flights",
+        "航班抵達",
+        "離港航班",
+    ],
+    "hk-td-sm_4-traffic-data-strategic-major-roads": [
+        "live road traffic",
+        "traffic speed",
+        "主要道路交通情況",
+    ],
     "hk-hko-rss-current-weather-report": [
         "weather",
         "current weather",
         "天氣",
         "現時天氣",
-    ]
+    ],
 }
 
 CATALOGUE_INTENT = frozenset(

@@ -56,6 +56,8 @@ DISTRICT_STATISTICS = envelope(
 DISTRICT_STATISTICS["$defs"] = DISTRICT_STATISTICS["properties"]["data"].pop("$defs")
 
 VALIDATION_GUIDANCE = {
+    "hk_resource_query": "Use id from hk_dataset_resources, check exact fields and parameters with hk_resource_schema and set limit between 1 and 100.",
+    "hk_resource_schema": "Use id from hk_dataset_resources and preserve the selected sheet, layer or recordPath.",
     "hk_transport_journey": "Supply both endpoints as stop names, TD stop IDs, or complete latitude and longitude pairs.",
     "hk_transport_stop_search": "Supply a stop name, TD stop ID, or a complete latitude and longitude pair.",
 }

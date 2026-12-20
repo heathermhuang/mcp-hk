@@ -884,3 +884,24 @@ async def test_stale_shared_read_cannot_be_reused_as_a_live_success(
     assert data["coverage"]["failed"] == 2
     assert all(c["arrivalError"]["code"] == "STALE_SOURCE" for c in data["items"])
     assert data["departureComparison"]["earliestPredictedAt"] is None
+
+
+@pytest.mark.asyncio
+async def test_broad_stop_search_returns_bounded_choices_before_etas(service):
+    _, index, _ = await service.transport.index()
+    for i in range(55):
+        sid = str(5000 + i)
+        index["stops"][sid] = dict(
+            index["stops"]["261"],
+            stopId=sid,
+            name={"en": "Central station", "zhHant": "中環"},
+        )
+    result = await service.transport.journey(
+        JourneyQuery(origin="Central", destination="td:stop:249")
+    )
+    data = result["data"]
+    assert data["selectionRequired"] and data["originMatchCount"] >= 55
+    assert len(data["originCandidates"]) == 10
+    assert data["destinationCandidates"][0]["stopId"] == "249"
+    assert not data["items"] and data["coverage"]["checked"] == 0
+    assert result["warnings"][-1]["code"] == "STOP_SELECTION_REQUIRED"

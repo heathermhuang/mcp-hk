@@ -232,6 +232,80 @@ class RacingStore(ResultsStore):
                 raise RacingRejected("RACING_ADMISSION_NOT_CONFIRMED") from exc
         return super().settled(attempt, state, size, error, page)
 
+    def isolate_incomplete_meeting(self, attempt, parser_sha256):
+        """Keep incomplete results held while independent meetings can progress."""
+        files = Path(__file__).parent / "curated" / "racing"
+        actual = hashlib.sha256(
+            (files / "public_results.py").read_bytes()
+            + (files / "normalize.py").read_bytes()
+        ).hexdigest()
+        if actual != parser_sha256:
+            raise RacingRejected("DEVELOPMENT_FIX_CHECKSUM_MISMATCH")
+        code = "PUBLIC_PARTICIPANT_ID_REQUIRED"
+        with self.collector_lock(), self.connect() as db:
+            row = db.execute(
+                "SELECT a.url,a.bytes,r.remote_id FROM racing_attempts a JOIN racing_remote_requests r ON r.local_id=a.id WHERE a.id=? AND a.state='held' AND a.error=?",
+                (attempt, code),
+            ).fetchone()
+            if (
+                not row
+                or row["bytes"] != MAX_PAGE
+                or db.execute(
+                    "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') AND id<>?",
+                    (attempt,),
+                ).fetchone()
+            ):
+                raise RacingRejected("RACING_HOLD_NOT_ISOLATABLE")
+            query = {
+                k.lower(): v[0]
+                for k, v in parse_qs(urlsplit(result_url(row["url"])).query).items()
+            }
+            day, venue = query["racedate"].replace("/", "-"), query["racecourse"]
+            meeting(day, venue)
+            if not db.execute(
+                "SELECT 1 FROM racing_queue WHERE day=? AND venue=? AND state='held' AND error=?",
+                (day, venue, code),
+            ).fetchone():
+                raise RacingRejected("RACING_HOLD_MEETING_MISMATCH")
+            # This exact error occurs only after a complete HTML response passed
+            # status, route, meeting and race checks. Retain its full byte charge.
+            result = self.admission(
+                {
+                    "action": "isolate_incomplete_meeting",
+                    "id": row["remote_id"],
+                    "evidenceSha256": actual,
+                }
+            )
+            if result.get("isolated") is not True:
+                raise RacingRejected("RACING_ISOLATION_NOT_CONFIRMED")
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                db.execute(
+                    "UPDATE racing_attempts SET state='meeting_held' WHERE id=? AND state='held' AND error=?",
+                    (attempt, code),
+                ).rowcount
+                != 1
+            ):
+                raise RacingRejected("RACING_HOLD_CHANGED")
+            resumed = db.execute(
+                "UPDATE racing_queue SET state='partial',error=NULL WHERE state='held' AND error='DEVELOPMENT_SOURCE_HELD'"
+            ).rowcount
+            db.execute(
+                "INSERT INTO racing_control VALUES(?,?)",
+                (
+                    f"isolated-meeting:{attempt}",
+                    canonical(
+                        dict(
+                            day=day,
+                            venue=venue,
+                            parserSha256=actual,
+                            code=code,
+                            resumed=resumed,
+                        )
+                    ).decode(),
+                ),
+            )
+
     def reconcile_parser_fix(self, attempt, parser_sha256):
         with self.connect() as db:
             remote = db.execute(

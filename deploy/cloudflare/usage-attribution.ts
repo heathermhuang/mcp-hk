@@ -95,7 +95,7 @@ export class AttributionStore {
   report(days: number, now = Date.now()) {
     days = Math.max(1, Math.min(WINDOW_DAYS, Math.floor(days) || 7));
     const start = Math.floor(now / DAY_MS) - days + 1;
-    const by = (columns: 'protocol,traffic' | 'client,evidence' | 'protocol,operation,traffic,outcome') =>
+    const by = (columns: 'protocol,traffic' | 'protocol,traffic,client,evidence' | 'client,evidence' | 'protocol,operation,traffic,outcome') =>
       this.sql.exec(`SELECT ${columns}, SUM(calls) AS calls FROM usage_attribution_daily WHERE day>=? GROUP BY ${columns} ORDER BY calls DESC, ${columns}`, start).toArray();
     const installs = this.sql.exec<{distinct: number; returning: number}>(
       'SELECT COUNT(*) AS "distinct", COUNT(CASE WHEN previous_day>=? THEN 1 END) AS "returning" FROM usage_installations WHERE last_day>=?', start, start,
@@ -106,7 +106,7 @@ export class AttributionStore {
     const since = this.sql.exec<{since: number}>('SELECT since FROM usage_attribution_meta WHERE id=1').toArray()[0]?.since;
     return {
       version: 1, asOf: new Date(now).toISOString(), since: since == null ? null : new Date(since).toISOString(), timeZone: 'UTC', days, retentionDays: WINDOW_DAYS,
-      traffic: by('protocol,traffic'), clients: by('client,evidence'), outcomes: by('protocol,operation,traffic,outcome'),
+      traffic: by('protocol,traffic'), clientTraffic: by('protocol,traffic,client,evidence'), clients: by('client,evidence'), outcomes: by('protocol,operation,traffic,outcome'),
       installations: {...installs, ...optIn, capacity: INSTALLATION_LIMIT},
       definitions: {
         scope: 'Attributable MCP tool attempts and HTTP property-building lookups observed after deployment. Pre-body edge rejections and protocol setup are outside this report.',
