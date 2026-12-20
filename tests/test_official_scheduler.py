@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def image_resolver(folder):
     (folder / "expire-local.py").write_text("pass")
+    (folder / "offsite-budget.py").write_text("pass")
 
     (folder / "backend-image.py").write_bytes(
         (ROOT / "deploy/curated/backend-image.py").read_bytes()

@@ -633,3 +633,11 @@ order. Both ledgers must identify the same parser rejection. The incomplete
 meeting stays held and visible, its charge and failure remain recorded, and
 only meetings blocked by the shared hold are resumed. No provider request is
 made by isolation. HTTP denials, unknown attempts and missing receipts block it.
+
+The company uploader estimates today's consumed PUTs from its local UTC receipts
+under the writer lock. It reserves room for a whole multipart upload before
+starting a new job. A deferral creates no fake success and does not replace the
+last verified restore. The gateway still enforces its own read and write quotas.
+When two exceptional recovery uploads use the daily budget before the ordinary
+timer, schedule one qualification after midnight UTC and before the prior
+24-hour recovery window closes. Retain the ordinary 05:17 UTC timer.

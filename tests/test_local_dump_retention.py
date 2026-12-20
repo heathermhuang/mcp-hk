@@ -44,3 +44,33 @@ def test_expiry_bounded_and_requires_verified_pointer(tmp_path):
     assert expire(tmp_path, True, NOW)["removed"] == 16
     copies[-1].write_bytes(b"corrupt")
     assert expire(tmp_path, True, NOW)["removed"] == 0
+
+
+def test_offsite_budget_reserves_complete_upload_before_start(tmp_path):
+    import json
+    from datetime import datetime, timezone, timedelta
+
+    budget = runpy.run_path(
+        str(Path(__file__).parents[1] / "deploy/curated/offsite-budget.py")
+    )
+    now = datetime.now(timezone.utc)
+    for i in (1, 2):
+        job = str(i) * 32
+        path = tmp_path / f"receipt-{job}.json"
+        path.write_text(
+            json.dumps(
+                dict(
+                    jobId=job,
+                    prefix=now.strftime(
+                        "curated/official/daily/%Y%m%dT010000Z-01234567"
+                    ),
+                    artifacts={"official.dump": {"parts": [{}] * 4}},
+                )
+            )
+        )
+        used = budget["accounted"](tmp_path, now)
+        assert used == 6 * i
+        assert (used + budget["FULL_UPLOAD"] > budget["MAX_WRITES"]) == (i == 2)
+    path.write_text('{"status":"offsite_failed"}')
+    assert budget["accounted"](tmp_path, now) == 12
+    assert budget["accounted"](tmp_path, now + timedelta(days=1)) == 0
