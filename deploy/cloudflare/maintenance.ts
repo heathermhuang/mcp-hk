@@ -1,4 +1,4 @@
-export const EXPECTED_REVIEW_POLICY = 'source-review-13';
+export const EXPECTED_REVIEW_POLICY = 'source-review-14';
 export function maintenanceRuntimeReady(value: unknown): boolean {
   return value !== null && typeof value === 'object' && 'sourceReviewPolicy' in value && value.sourceReviewPolicy === EXPECTED_REVIEW_POLICY;
 }
@@ -117,4 +117,51 @@ export async function runScheduledTick(
     if (deferred) return {status:'deferred',reason,leaseUntil:lease};
     throw error;
   }
+}
+
+type Phase = 'select' | 'container' | 'backup' | 'racing' | 'overview' | 'cleanup';
+type Progress = {pack: string; phase: Phase; startedAt: number; leaseUntil: number};
+
+export function maintenanceFailure(response: Response) {
+  const detail = response.headers.get('X-Mcp-Maintenance-Failure') || '';
+  return 'Maintenance source returned ' + response.status +
+    (response.status === 500 && /^(racing|review|prune|checkpoint)\/(sqlite|io|validation|limit|internal)$/.test(detail)
+      ? ' (' + detail + ')' : '');
+}
+
+// The deadline doubles as the ownership token. A terminated invocation cannot
+// run a catch/finally block. Preserve its last confirmed phase on the next claim.
+export async function claimMaintenance(storage: DurableObjectStorage, pack: string) {
+  return storage.transaction(async txn => {
+    const startedAt = Date.now();
+    if ((await txn.get<number>('maintenanceLease') || 0) > startedAt) throw Error('Maintenance already running');
+    const prior = await txn.get<Progress>('maintenanceProgress');
+    if (prior) {
+      const history = await txn.get<Progress[]>('interruptedMaintenance') || [];
+      await txn.put('interruptedMaintenance', [prior, ...history.slice(0,19)]);
+    }
+    const leaseUntil = startedAt + 15 * 60000;
+    await txn.delete('seedOwner');
+    await txn.put('maintenanceLease', leaseUntil);
+    await txn.put('maintenanceProgress', {pack, phase:'select', startedAt, leaseUntil});
+    return leaseUntil;
+  });
+}
+
+export async function markMaintenance(storage: DurableObjectStorage, leaseUntil: number, pack: string, phase: Phase) {
+  await storage.transaction(async txn => {
+    const prior = await txn.get<Progress>('maintenanceProgress');
+    if (prior?.leaseUntil !== leaseUntil || (await txn.get('maintenanceLease')) !== leaseUntil || Date.now() >= leaseUntil) {
+      throw Error('Maintenance lease expired');
+    }
+    await txn.put('maintenanceProgress', {...prior,pack,phase});
+  });
+}
+
+export async function finishMaintenance(storage: DurableObjectStorage, leaseUntil: number) {
+  await storage.transaction(async txn => {
+    if (await txn.get('maintenanceLease') !== leaseUntil) return;
+    await txn.delete('maintenanceProgress');
+    await txn.delete('maintenanceLease');
+  });
 }

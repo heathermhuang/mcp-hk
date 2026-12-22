@@ -247,3 +247,37 @@ def test_transport_checkpoint_preserves_metadata_and_record_cache(
         assert db.execute("SELECT typeof(payload) FROM inventory_resources").fetchone()[
             0
         ] == ("text" if legacy_text else "blob")
+
+
+@pytest.mark.parametrize("step", ["racing", "review", "prune", "checkpoint"])
+def test_operator_failure_phase_is_bounded_and_does_not_expose_details(
+    operational, monkeypatch, step
+):
+    from mcp_open_data_hk import operations
+    import sqlite3
+
+    monkeypatch.setenv("MCP_HK_OPS_TOKEN", "operator-fixture")
+    service = Service(operational)
+
+    def fail():
+        raise sqlite3.OperationalError("database is locked PRIVATE_SOURCE")
+
+    async def audit(*args, **kwargs):
+        if step == "review":
+            fail()
+
+    monkeypatch.setattr(
+        service.racing, "advance", lambda *_: fail() if step == "racing" else None
+    )
+    monkeypatch.setattr(service.resources, "audit", audit)
+    monkeypatch.setattr(
+        service.store, "prune", lambda: fail() if step == "prune" else None
+    )
+    monkeypatch.setattr(operations, "checkpoint", lambda *_: fail())
+    with TestClient(create_app(service), raise_server_exceptions=False) as client:
+        path = "/__ops/refresh?pack=resources"
+        assert client.post(path).status_code == 404
+        r = client.post(path, headers={"Authorization": "Bearer operator-fixture"})
+        assert r.status_code == 500
+        assert r.headers.get("X-Mcp-Maintenance-Failure") == step + "/sqlite"
+        assert "PRIVATE_SOURCE" not in r.text + str(r.headers)

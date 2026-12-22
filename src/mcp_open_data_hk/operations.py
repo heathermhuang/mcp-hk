@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi import Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
 from .contracts import DomainError
@@ -232,8 +232,12 @@ def bootstrap():
 
 
 def register_operations(app, service):
-    async def send_checkpoint(compresslevel=6):
+    async def send_checkpoint(compresslevel=6, progress=None):
+        if progress is not None:
+            progress["stage"] = "prune"
         await asyncio.to_thread(service.store.prune)
+        if progress is not None:
+            progress["stage"] = "checkpoint"
         path, digest = await asyncio.to_thread(
             checkpoint, service.store.path, compresslevel
         )
@@ -410,13 +414,41 @@ def register_operations(app, service):
                 )
 
                 recovery = pack == "resources-recovery"
-                # One bounded source step; unchanged/held racing never blocks other packs.
-                await asyncio.to_thread(service.racing.advance, 1)
-                await service.resources.audit(
-                    RECOVERY_BATCH_SIZE if recovery else BATCH_SIZE,
-                    max_seconds=RECOVERY_SECONDS if recovery else RUN_SECONDS,
-                )
-                return await send_checkpoint(compresslevel=1)
+                progress = {"stage": "racing"}
+                try:
+                    await asyncio.to_thread(service.racing.advance, 1)
+                    progress["stage"] = "review"
+                    await service.resources.audit(
+                        RECOVERY_BATCH_SIZE if recovery else BATCH_SIZE,
+                        max_seconds=RECOVERY_SECONDS if recovery else RUN_SECONDS,
+                    )
+                    return await send_checkpoint(compresslevel=1, progress=progress)
+                except DomainError:
+                    raise
+                except Exception as exc:
+                    # Operator-only, closed categories. Never reflect an exception,
+                    # source response, file path, URL or request argument.
+                    kind = "internal"
+                    if isinstance(exc, sqlite3.Error):
+                        kind = "sqlite"
+                    elif isinstance(exc, OSError):
+                        kind = "io"
+                    elif isinstance(exc, ValueError):
+                        kind = (
+                            "limit"
+                            if str(exc)
+                            in {
+                                "Checkpoint exceeds storage transfer limit",
+                                "Checkpoint exceeds restored database size limit",
+                            }
+                            else "validation"
+                        )
+                    return Response(
+                        status_code=500,
+                        headers={
+                            "X-Mcp-Maintenance-Failure": progress["stage"] + "/" + kind
+                        },
+                    )
             for name in (["population", "restaurants"] if pack == "all" else [pack]):
                 await refresh(service.store, name)
             return await send_checkpoint()

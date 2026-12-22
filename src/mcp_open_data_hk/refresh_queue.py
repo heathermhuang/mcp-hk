@@ -78,9 +78,14 @@ class RefreshQueue:
             # without recording a source failure. Only recover still-queryable
             # accepted sources whose last check predates that failed review.
             # Actual source failures change check status and retain their backoff.
-            db.execute(
-                "UPDATE resource_review_policy SET next_due=min(next_due,(SELECT c.validated+resource_review_policy.interval FROM resource_checks c WHERE c.id=resource_review_policy.id)),failures=0 WHERE failures>0 AND EXISTS (SELECT 1 FROM resource_checks c WHERE c.id=resource_review_policy.id AND c.status='queryable' AND c.validated IS NOT NULL AND c.checked<resource_review_policy.last_attempt)"
-            )
+            # Replaying the one-time pre-v12 repair on every catalogue change
+            # would cancel legitimate cooldowns on parameter-dependent feeds.
+            if setup and re.fullmatch(
+                r"source-review-(?:[1-9]|10|11)", setup["revision"] or ""
+            ):
+                db.execute(
+                    "UPDATE resource_review_policy SET next_due=min(next_due,(SELECT c.validated+resource_review_policy.interval FROM resource_checks c WHERE c.id=resource_review_policy.id)),failures=0 WHERE failures>0 AND EXISTS (SELECT 1 FROM resource_checks c WHERE c.id=resource_review_policy.id AND c.status='queryable' AND c.validated IS NOT NULL AND c.checked<resource_review_policy.last_attempt)"
+                )
             db.execute(
                 "INSERT OR REPLACE INTO resource_review_setup VALUES (1,?,?)",
                 (generation, REVISION),
@@ -101,6 +106,8 @@ class RefreshQueue:
             )
             held = tuple(sorted(HELD))
             marks = ",".join("?" for _ in held)
+            # WMS map imagery has no record reader. Keep its original check and
+            # accepted debt, without spending record review slots on it.
             # Only rank eligible IDs. A large weekly import must not displace
             # every accepted source, even when the run stops at its deadline.
             # Interleave one new resource with three accepted reviews. When
@@ -117,7 +124,7 @@ class RefreshQueue:
                   JOIN inventory_resources r ON r.id=p.id
                   LEFT JOIN resource_checks c ON c.id=r.id
                   LEFT JOIN resource_policies t ON t.id=r.id
-                  WHERE r.generation=? AND
+                  WHERE r.generation=? AND COALESCE(r.format,'')<>'WMS' AND
                     (p.next_due<=? OR (p.next_due<=? AND c.status IN ('queryable','document') AND p.failures=0))
                     AND COALESCE(c.status,'pending') NOT IN ({marks}) AND t.ttl IS NULL
                 ), ranked AS (

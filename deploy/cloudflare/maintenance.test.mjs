@@ -47,7 +47,7 @@ test('idle timeout spans at least two review periods to avoid cold restore on ev
 
 function queueStore() {
   const values=new Map();
-  const storage={async get(key){return structuredClone(values.get(key));},async put(key,value){values.set(key,structuredClone(value));},async transaction(fn){return fn(storage);}};
+  const storage={async delete(key){return values.delete(key);},async get(key){return structuredClone(values.get(key));},async put(key,value){values.set(key,structuredClone(value));},async transaction(fn){return fn(storage);}};
   return storage;
 }
 test('a busy daily refresh remains pending for the next resource tick',async()=>{
@@ -93,4 +93,37 @@ test('www and plaintext redirects resolve in one hop',async()=>{
  assert.equal(target,'https://mcp.hk/usage?lang=zh');
  assert.equal(canonicalRedirect(new URL(target)),null);
  assert.equal(canonicalRedirect(new URL('http://localhost:8765/')),null);
+});
+
+test('an interrupted request keeps its lease and last phase across a controller restart',async()=>{
+  const {claimMaintenance,markMaintenance,finishMaintenance}=await import('./maintenance.ts');
+  const storage=queueStore();
+  const lease=await claimMaintenance(storage,'scheduled');
+  await markMaintenance(storage,lease,'resources','backup');
+  await assert.rejects(claimMaintenance(storage,'scheduled'),/already running/);
+  assert.equal(await storage.get('maintenanceLease'),lease);
+  const original=Date.now;
+  try {
+    Date.now=()=>lease+1;
+    const next=await claimMaintenance(storage,'scheduled');
+    const [unknown]=await storage.get('interruptedMaintenance');
+    assert.equal(unknown.phase,'backup');
+    assert.equal(unknown.pack,'resources');
+    assert.equal(unknown.leaseUntil,lease);
+    await assert.rejects(markMaintenance(storage,lease,'resources','cleanup'),/expired/);
+    await finishMaintenance(storage,lease);
+    assert.equal(await storage.get('maintenanceLease'),next);
+    await finishMaintenance(storage,next);
+    assert.equal(await storage.get('maintenanceLease'),undefined);
+    assert.equal(await storage.get('maintenanceProgress'),undefined);
+    assert.deepEqual(await storage.get('interruptedMaintenance'),[unknown]);
+  } finally {Date.now=original;}
+});
+
+test('container errors carry only an approved failure stage and category',async()=>{
+  const {maintenanceFailure}=await import('./maintenance.ts');
+  for(const [label,expected] of [['review/sqlite',' (review/sqlite)'],['checkpoint/limit',' (checkpoint/limit)'],['racing/secret',''],['review/sqlite extra',''],['','']]){
+    const response=new Response('private response',{status:500,headers:{'X-Mcp-Maintenance-Failure':label}});
+    assert.equal(maintenanceFailure(response),'Maintenance source returned 500'+expected);
+  }
 });

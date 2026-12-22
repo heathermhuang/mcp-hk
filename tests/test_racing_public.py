@@ -432,3 +432,24 @@ def test_month_rollover_reconciles_only_missing_completed_retained_fixtures(serv
         ] == [(days[0], "pending", None), (days[2], "held", "SOURCE_HOLD")]
         assert db.execute("SELECT count(*) FROM racing_attempts").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM racing_accepted").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("state", ["unknown", "reserved", "held"])
+def test_shared_hold_stops_before_relabelling_an_unrelated_meeting(service, state):
+    store = service.racing.store
+    store.enqueue([{"date": "2026-10-21", "venue": "HV"}])
+    with store.connect() as db:
+        db.execute(
+            "INSERT INTO racing_attempts(at,url,state,bytes,error) VALUES(1,'fixture',?,409600,'ConnectTimeout')",
+            (state,),
+        )
+    result = store.advance(1, client())
+    with store.connect() as db:
+        assert tuple(db.execute("SELECT state,error FROM racing_queue").fetchone()) == (
+            "pending",
+            None,
+        )
+        assert [
+            tuple(r) for r in db.execute("SELECT state,bytes FROM racing_attempts")
+        ] == [(state, 409600)]
+    assert result == {"state": "held", "code": "RACING_SOURCE_HELD"}
