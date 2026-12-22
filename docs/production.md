@@ -677,3 +677,24 @@ timer, schedule one qualification after midnight UTC and before the prior
    The WV withdrawal marker may have an unlinked three-dash jockey value only
    when both languages agree. All other participant, result, budget, capture,
    checksum and publication requirements still apply.
+
+### Maintenance interruption evidence, 22 December 2026
+
+Policy source-review-14 keeps the last started phase alongside the existing
+maintenance lease. Private diagnostics expose maintenanceProgress and the
+20 most recent interruptedMaintenance entries. A new claim after expiry moves
+the previous unfinished phase to that history. A phase alone does not prove
+that an operation finished or a backup was saved. Compare the scheduled job,
+accepted manifest, immutable checksum and maintenance receipt before recovery.
+An interrupted transfer keeps its original lease. Never clear it for a retry.
+
+A resource HTTP 500 can include an allowlisted phase and failure category
+in the controller receipt. The backend returns no exception text. Failures
+without that detail remain unresolved. A successful later tick does not
+change an earlier failure. Use the exact time range for Worker errors.
+
+The review queue skips WMS imagery on record reads and preserves the source
+checks and outstanding accepted debt. Policy updates after version 12 retain
+selection cooldowns. A reserved, unknown or held racing source attempt stops
+automatic collection before unrelated meetings can be relabelled. Existing
+held meetings, request charges and accepted results remain intact.

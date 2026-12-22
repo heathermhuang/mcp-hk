@@ -7,7 +7,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,poppyDiscovery} from './agent-auth';
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
-import {canonicalRedirect, runScheduledTick} from './maintenance';
+import {canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
 import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_REVIEW_POLICY, enqueueScheduled, nextScheduled, settleScheduled, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
@@ -265,13 +265,9 @@ export class McpContainer extends Container<Env> {
       const bytes = await boundedBody(response, 2000);
       if (!response.ok || !maintenanceRuntimeReady(JSON.parse(new TextDecoder().decode(bytes)))) throw new Error('DATA_RUNTIME_NOT_READY');
     } catch { throw new Error('DATA_RUNTIME_NOT_READY'); }
-    // No await between checking and writing the lease's transaction boundary.
-    const acquired = await this.ctx.storage.transaction(async txn => {
-      if ((await txn.get<number>('maintenanceLease') || 0) > Date.now()) return false;
-      await txn.delete('seedOwner');
-      await txn.put('maintenanceLease', Date.now() + 15 * 60000); return true;
-    });
-    if (!acquired) throw new Error('Maintenance already running');
+    const leaseUntil = await claimMaintenance(this.ctx.storage, pack);
+    const phase = (step: Parameters<typeof markMaintenance>[3]) => markMaintenance(this.ctx.storage,leaseUntil,pack,step);
+    let interrupted = false;
     let scheduled;
     try {
       const automatic = pack === 'scheduled';
@@ -279,24 +275,39 @@ export class McpContainer extends Container<Env> {
         scheduled = await nextScheduled(this.ctx.storage);
         pack = scheduled?.pack || 'resources';
       }
+      await phase('container');
+      interrupted = true;
       const path = pack === 'backup' ? '/__ops/backup' : `/__ops/refresh?pack=${pack}`;
       const response = await this.containerFetch(`${this.env.PUBLIC_ORIGIN}${path}`, {method: 'POST', headers: {'Authorization': `Bearer ${this.env.OPS_TOKEN}`, 'x-mcp-edge-token': this.env.OPS_TOKEN}});
-      if (!response.ok) throw new Error(`Maintenance source returned ${response.status}`);
+      if (!response.ok) {
+        interrupted = false;
+        await response.body?.cancel().catch(() => {});
+        throw new Error(maintenanceFailure(response));
+      }
+      await phase('backup');
       const saved = await saveBackup(this.env, response, pack, automatic);
+      await phase('racing');
       const receipt = await this.acceptRacingCandidate(response,saved);
+      interrupted = false;
+      await phase('overview');
       let overview;
       try { overview = await this.publishOverview(); }
       catch (error) { overview = {status: 'failed', error: safeOperationError(error, this.env.OPS_TOKEN)}; }
+      await phase('cleanup');
       await this.ctx.storage.put('maintenanceStatus', {status: 'success', ...receipt, overview});
       if (scheduled) await settleScheduled(this.ctx.storage, scheduled, 'success');
       try { await pruneCheckpoints(this.env.BACKUPS, this.ctx.storage); }
       catch (error) { console.error(JSON.stringify({event:'checkpoint_cleanup_failed', error:safeOperationError(error,this.env.OPS_TOKEN)})); }
       return receipt;
     } catch (error) {
+      if (await this.ctx.storage.get('maintenanceLease') !== leaseUntil) throw new Error('Maintenance lease expired');
       if (scheduled) await settleScheduled(this.ctx.storage, scheduled, 'failed');
       await this.ctx.storage.put('maintenanceStatus', {status: 'failed', attemptedAt: new Date().toISOString(), pack, error: safeOperationError(error, this.env.OPS_TOKEN)});
       throw new Error('Maintenance failed; previous backup retained');
-    } finally { await this.ctx.storage.delete('maintenanceLease'); }
+    } finally {
+      // No completed container/backup response: keep the lease and phase until expiry.
+      if (!interrupted) await finishMaintenance(this.ctx.storage,leaseUntil);
+    }
   }
 
   async publishOverview() {
@@ -341,6 +352,8 @@ export class McpContainer extends Container<Env> {
   async operationDiagnostics() {
     return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'source-aware-ux-1', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
+      maintenanceProgress: await this.ctx.storage.get('maintenanceProgress') || null,
+      interruptedMaintenance: await this.ctx.storage.get('interruptedMaintenance') || [],
       recentScheduleIssues: (await this.ctx.storage.get('recentScheduleIssues')) || [],
       now: Date.now(), maintenance: await this.operationsStatus(), scheduled: await scheduledStatus(this.ctx.storage)};
   }

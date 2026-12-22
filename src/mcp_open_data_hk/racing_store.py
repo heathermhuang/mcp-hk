@@ -362,6 +362,12 @@ class RacingStore(ResultsStore):
 
     def before_source(self):
         with self.connect() as db:
+            # A shared stop is not a failure of the next queued meeting.
+            # Leave every job intact until the owning attempt is reconciled.
+            if db.execute(
+                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','unknown','held') LIMIT 1"
+            ).fetchone():
+                return {"state": "held", "code": "RACING_SOURCE_HELD"}
             values = dict(
                 db.execute(
                     "SELECT key,value FROM racing_control WHERE key IN ('budget-until','remote-hold')"

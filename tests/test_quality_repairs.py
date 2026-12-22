@@ -869,3 +869,31 @@ def test_catalogue_burst_shares_early_slots_and_lends_unused_capacity(tmp_path):
         s.resources.catalogue.coverage()["validationFreshness"]["overdueAcceptedCount"]
         == 8
     )
+
+
+def test_map_images_never_consume_a_record_review_slot(tmp_path):
+    service, rows = service_with_resources(tmp_path)
+    with service.store.connect() as db:
+        db.execute(
+            "UPDATE inventory_resources SET format='WMS' WHERE id=?", (rows[0]["id"],)
+        )
+    q = RefreshQueue(service.resources.catalogue)
+    assert [r["id"] for r in q.due(1, time.time())] == [rows[1]["id"]]
+
+
+def test_recent_policy_migration_preserves_selection_cooldowns(tmp_path):
+    s, rows = service_with_resources(tmp_path, count=1)
+    q = RefreshQueue(s.resources.catalogue)
+    q.prepare()
+    now = time.time()
+    with s.store.connect() as db:
+        db.execute(
+            "INSERT INTO resource_checks(id,status,validated,checked) VALUES (?,'queryable',?,?)",
+            (rows[0]["id"], now - 172800, now - 172800),
+        )
+        db.execute("UPDATE resource_review_setup SET revision='source-review-13'")
+        db.execute(
+            "UPDATE resource_review_policy SET failures=2,last_attempt=?,next_due=?",
+            (now - 10, now + 3600),
+        )
+    assert q.due(1, now) == []
