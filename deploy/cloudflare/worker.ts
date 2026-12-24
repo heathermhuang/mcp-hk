@@ -8,12 +8,12 @@ import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,po
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
 import {deliverScheduled, recordDeliveryFailure, type DeliveryFailure, canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
-import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_REVIEW_POLICY, enqueueScheduled, nextScheduled, settleScheduled, scheduledStatus} from './maintenance';
+import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_REVIEW_POLICY, enqueueScheduled, startScheduled, checkLease, commitMaintenance, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
 import {saveOverview, serveOverview} from './overview';
 import {normalizeBackendResponse, recoveringResponse} from './recovery';
-import {saveBackup, requireCheckpoint, safeOperationError, pruneCheckpoints, RESOURCE_CHECKPOINT_RETENTION_HOURS} from './backup';
+import {committedBackup, saveBackup, requireCheckpoint, safeOperationError, pruneCheckpoints, RESOURCE_CHECKPOINT_RETENTION_HOURS} from './backup';
 import {completeRacingPublication} from './racing-publication';
 import {RacingAdmission} from './racing-admission';
 import {curatedContainerEnv} from './curated';
@@ -76,6 +76,7 @@ export class AgentAuth extends DurableObject<Env> {
 export class McpContainer extends Container<Env> {
   racingAdmission(input:{action:string;id?:string;referenceId?:string;inspectionId?:string;evidenceSha256?:string;state?:string;bytes?:number;code?:string|null}){
     const admission=new RacingAdmission(this.ctx.storage.sql);
+    if(input.action==='verify_timeout')return admission.verifyTimeout(String(input.id));
     if(input.action==='reserve')return admission.reserve(String(input.id));
     if(input.action==='inspect_redirect')return admission.reserveRedirectInspection(String(input.referenceId),String(input.id));
     if(input.action==='inspect_redirect_shape')return admission.reserveRedirectInspection(String(input.referenceId),String(input.id),Date.now(),true);
@@ -134,10 +135,10 @@ export class McpContainer extends Container<Env> {
     finally {await this.releaseSeedLease(owner);}
   }
 
-  private async acceptRacingCandidate(response: Response, receipt: Awaited<ReturnType<typeof saveBackup>>) {
+  private async acceptRacingCandidate(response: Response, receipt: Awaited<ReturnType<typeof saveBackup>>, guard:()=>Promise<void>) {
     return completeRacingPublication(response,receipt,
       (version,digest)=>this.containerFetch(`${this.env.PUBLIC_ORIGIN}/__ops/racing/qualify`,{method:'POST',headers:{'Authorization':`Bearer ${this.env.OPS_TOKEN}`,'x-mcp-edge-token':this.env.OPS_TOKEN,'Content-Type':'application/json'},body:JSON.stringify({version,backupSha256:digest})}),
-      accepted=>saveBackup(this.env,accepted,'racing-accepted'));
+      accepted=>saveBackup(this.env,accepted,'racing-accepted',false,guard));
   }
 
   async racingOperation(body: Uint8Array) {
@@ -166,8 +167,9 @@ export class McpContainer extends Container<Env> {
         inspectionReceipt=inspection===null?undefined:JSON.parse(inspection);
         if(inspection!==null&&(!inspectionReceipt||typeof inspectionReceipt!=='object'||Array.isArray(inspectionReceipt)||!['inspect_redirect','inspect_redirect_shape'].includes(input.action)||inspectionReceipt.originalAttempt!==input.attempt||inspectionReceipt.originalHoldRetained!==true))throw new Error('invalid');
       } catch {await response.body?.cancel();throw new Error('RACING_INSPECTION_RECEIPT_INVALID');}
-      const receipt=await saveBackup(this.env,response,'racing-operator');
-      return {...await this.acceptRacingCandidate(response,receipt),...(inspectionReceipt?{inspection:inspectionReceipt}:{})};
+      const guard=()=>this.checkSeedLease(owner);
+      const receipt=await saveBackup(this.env,response,'racing-operator',false,guard);
+      return {...await this.acceptRacingCandidate(response,receipt,guard),...(inspectionReceipt?{inspection:inspectionReceipt}:{})};
     } finally {await this.releaseSeedLease(owner);}
   }
 
@@ -176,7 +178,7 @@ export class McpContainer extends Container<Env> {
   }
 
   async runScheduled(pack: string, scheduledAt: number) {
-    await enqueueScheduled(this.ctx.storage, pack, scheduledAt);
+    if (!await enqueueScheduled(this.ctx.storage, pack, scheduledAt)) return {status:'duplicate'};
     return runScheduledTick(this.ctx.storage, pack, scheduledAt, () => scheduledMaintenance(this, 'scheduled'));
   }
 
@@ -276,7 +278,7 @@ export class McpContainer extends Container<Env> {
     try {
       const automatic = pack === 'scheduled';
       if (automatic) {
-        scheduled = await nextScheduled(this.ctx.storage);
+        scheduled = await startScheduled(this.ctx.storage,leaseUntil);
         pack = scheduled?.pack || 'resources';
       }
       await phase('container');
@@ -289,24 +291,22 @@ export class McpContainer extends Container<Env> {
         throw new Error(maintenanceFailure(response));
       }
       await phase('backup');
-      const saved = await saveBackup(this.env, response, pack, automatic);
+      const guard=()=>checkLease(this.ctx.storage,leaseUntil);
+      const saved = await saveBackup(this.env, response, pack, automatic, guard);
       await phase('racing');
-      const receipt = await this.acceptRacingCandidate(response,saved);
+      const receipt = await this.acceptRacingCandidate(response,saved,guard);
       interrupted = false;
       await phase('overview');
       let overview;
       try { overview = await this.publishOverview(); }
       catch (error) { overview = {status: 'failed', error: safeOperationError(error, this.env.OPS_TOKEN)}; }
       await phase('cleanup');
-      await this.ctx.storage.put('maintenanceStatus', {status: 'success', ...receipt, overview});
-      if (scheduled) await settleScheduled(this.ctx.storage, scheduled, 'success');
+      await commitMaintenance(this.ctx.storage,leaseUntil,scheduled,{status:'success',...receipt,overview});
       try { await pruneCheckpoints(this.env.BACKUPS, this.ctx.storage); }
       catch (error) { console.error(JSON.stringify({event:'checkpoint_cleanup_failed', error:safeOperationError(error,this.env.OPS_TOKEN)})); }
       return receipt;
     } catch (error) {
-      if (await this.ctx.storage.get('maintenanceLease') !== leaseUntil) throw new Error('Maintenance lease expired');
-      if (scheduled) await settleScheduled(this.ctx.storage, scheduled, 'failed');
-      await this.ctx.storage.put('maintenanceStatus', {status: 'failed', attemptedAt: new Date().toISOString(), pack, error: safeOperationError(error, this.env.OPS_TOKEN)});
+      await commitMaintenance(this.ctx.storage,leaseUntil,scheduled,{status: interrupted ? 'unknown' : 'failed', attemptedAt: new Date().toISOString(), pack, error: safeOperationError(error, this.env.OPS_TOKEN)});
       throw new Error('Maintenance failed; previous backup retained');
     } finally {
       // No completed container/backup response: keep the lease and phase until expiry.
@@ -332,6 +332,13 @@ export class McpContainer extends Container<Env> {
     return owner;
   }
 
+  async checkSeedLease(owner: string) {
+    await this.ctx.storage.transaction(async txn=>{
+      if (!owner || (await txn.get('seedOwner'))!==owner ||
+          (await txn.get<number>('maintenanceLease')||0)<=Date.now()) throw Error('Seed lease expired');
+    });
+  }
+
   async releaseSeedLease(owner: string) {
     await this.ctx.storage.transaction(async txn => {
       if (await txn.get<string>('seedOwner') !== owner) return;
@@ -340,21 +347,17 @@ export class McpContainer extends Container<Env> {
   }
 
   async restartFromCheckpoint(sha256: string) {
-    const acquired = await this.ctx.storage.transaction(async txn => {
-      if ((await txn.get<number>('maintenanceLease') || 0) > Date.now()) return false;
-      await txn.delete('seedOwner');
-      await txn.put('maintenanceLease', Date.now() + 15 * 60000); return true;
-    });
-    if (!acquired) throw new Error('Maintenance already running');
+    const owner=await this.claimSeedLease();
     try {
       await requireCheckpoint(this.env, sha256);
+      await this.checkSeedLease(owner);
       await this.stop();
       return {status: 'stopped', checkpointSha256: sha256, recovery: 'Next request restores the accepted R2 checkpoint'};
-    } finally { await this.ctx.storage.delete('maintenanceLease'); }
+    } finally { await this.releaseSeedLease(owner); }
   }
 
   async operationDiagnostics() {
-    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'source-aware-ux-1', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
+    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-2', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
       maintenanceProgress: await this.ctx.storage.get('maintenanceProgress') || null,
       interruptedMaintenance: await this.ctx.storage.get('interruptedMaintenance') || [],
@@ -417,7 +420,7 @@ export default {
         response.headers.set('X-Mcp-Release',env.RELEASE_COMMIT);return response;
       }
       if (url.pathname === '/__ops/snapshot' && request.method === 'GET') {
-        const object = await env.BACKUPS.get('latest.snapshot.tar.gz');
+        const object = await committedBackup(env).catch(()=>null);
         if (!object) return new Response('No accepted snapshot', {status: 503});
         return new Response(object.body, {headers: {'Content-Type': 'application/gzip', 'X-Snapshot-SHA256': object.customMetadata?.sha256 || '', 'Cache-Control': 'no-store'}});
       }
@@ -427,7 +430,7 @@ export default {
         let phase = 'lease';
         try {
           owner = await app.claimSeedLease(); phase = 'upload';
-          receipt = await saveBackup(env, request, 'operator-seed');
+          receipt = await saveBackup(env, request, 'operator-seed', false, () => app.checkSeedLease(owner!));
         } catch (error) { failure = {phase, message: safeOperationError(error, env.OPS_TOKEN)}; }
         if (owner) {
           try { await app.releaseSeedLease(owner); }

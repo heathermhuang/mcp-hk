@@ -713,3 +713,37 @@ During a racing source hold, retained calendar entries with a positive race
 count can become pending when their date passes. They require no network
 request. A pending entry does not establish results. Existing jobs, holds,
 charges and published meetings are unchanged.
+
+### Recovery ownership and address admission, 24 December 2026
+
+The controller admits each pack once per scheduled UTC minute. Busy infrequent
+jobs remain pending. After dispatch starts, an interrupted occurrence becomes
+unknown and cannot be dispatched again by another tick. An expired owner cannot
+finish another owner's lease or write its receipt. Match the original occurrence,
+last phase and accepted manifest before any operator recovery.
+
+The committed recovery pointer is `latest.json`. Snapshot downloads and restarts
+use its immutable archive after checking the key, size and checksum metadata.
+The full restore still verifies the bytes and accepted packs. The legacy
+`latest.snapshot.tar.gz` mirror exists for older images. Conditional writes
+and a lease check before each pointer prevent stale replacement. If the mirror
+and manifest differ, keep both immutable objects and diagnose the interrupted
+publication before any rollback to a mirror-based reader.
+
+Source-review-15 rotates only long-failing, never-validated app.legco.gov.hk
+resources. After seven or more failures, a due unavailable item with a
+transport failure gets one slot per dataset per batch, oldest deadline first.
+No cooldown is shortened. Aggregate transport categories exclude raw error
+text and request parameters. Compare ordinary validation and overdue totals
+separately from these failures.
+
+The private racing admission action `verify_timeout` checks an exact mapped
+reservation for a fully charged, unresolved ConnectTimeout. It returns only
+a boolean. Neither a match nor a mismatch authorizes a retry. Ordinary late
+success cannot replace a recorded unknown outcome.
+
+The company collector admits provider budget and the address claim within
+one transaction, with a deadline check before commit. Rejection before
+dispatch leaves the queue turn and both budgets untouched. The job reports
+a deferral separately. Once admitted, interruptions and failed reads retain
+their charges. Never rewrite historical receipts to account for this change.

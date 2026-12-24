@@ -112,10 +112,23 @@ class RefreshQueue:
             # every accepted source, even when the run stops at its deadline.
             # Interleave one new resource with three accepted reviews. When
             # either queue runs out, the other borrows all remaining slots.
+            # Rotate persistent, never-validated LegCo retries. A busy dataset
+            # cannot monopolize a run. No check, deadline or access state changes.
+            db.create_function(
+                "legco_host",
+                1,
+                lambda payload: urlsplit(unpack(payload)["url"]).hostname
+                == "app.legco.gov.hk",
+            )
             rows = db.execute(
                 f"""
                 WITH eligible AS (
                   SELECT r.id,p.interval,c.status,p.next_due,
+                         CASE WHEN c.status='unavailable' AND c.reason='SOURCE_UNAVAILABLE'
+                                   AND c.validated IS NULL AND p.failures>=7
+                                   AND r.dataset GLOB 'legco-*'
+                              THEN CASE WHEN legco_host(r.payload) THEN r.dataset END
+                         END AS retry_group,
                          CASE WHEN COALESCE(c.status,'pending')='pending' THEN 0
                               WHEN c.status IN ('queryable','document','stale') THEN 1
                               ELSE 2 END AS cohort,
@@ -127,12 +140,16 @@ class RefreshQueue:
                   WHERE r.generation=? AND COALESCE(r.format,'')<>'WMS' AND
                     (p.next_due<=? OR (p.next_due<=? AND c.status IN ('queryable','document') AND p.failures=0))
                     AND COALESCE(c.status,'pending') NOT IN ({marks}) AND t.ttl IS NULL
+                ), rotated AS (
+                  SELECT *,row_number() OVER (
+                    PARTITION BY retry_group ORDER BY next_due,age DESC,id
+                  ) AS retry_position FROM eligible
                 ), ranked AS (
                   SELECT *,row_number() OVER (
                     PARTITION BY cohort ORDER BY
                       CASE WHEN cohort=1 AND interval<=21600 THEN 0 ELSE 1 END,
                       age DESC,next_due,id
-                  ) AS position FROM eligible
+                  ) AS position FROM rotated WHERE retry_group IS NULL OR retry_position=1
                 ), chosen AS (
                   SELECT *,CASE WHEN cohort=0 THEN (position-1)*4 ELSE position+(position-1)/3 END AS turn
                   FROM ranked ORDER BY cohort=2,turn,cohort,id LIMIT ?
@@ -222,6 +239,7 @@ class RefreshQueue:
         budget_exhausted = False
         errors = []
         outcomes = Counter()
+        transport_failures = Counter()
 
         async def inspect(row):
             nonlocal attempted, failures, deferred, budget_exhausted
@@ -264,6 +282,16 @@ class RefreshQueue:
             except DomainError as exc:
                 failures += 1
                 error = exc.code
+                category = getattr(exc, "transport_category", None)
+                if error == "SOURCE_UNAVAILABLE" and category in (
+                    "dns",
+                    "tls_certificate",
+                    "tls",
+                    "timeout",
+                    "connection",
+                    "download",
+                ):
+                    transport_failures[category] += 1
             except Exception:
                 failures += 1
                 error = "REVIEW_INTERNAL_ERROR"
@@ -328,6 +356,7 @@ class RefreshQueue:
             "perHostConcurrency": PER_HOST_CONCURRENCY,
             "failureExamples": errors,
             "outcomeCounts": dict(outcomes),
+            "transportFailures": dict(transport_failures),
             "budgetExhausted": budget_exhausted,
             "cycleComplete": not selected,
         }

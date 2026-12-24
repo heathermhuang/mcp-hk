@@ -897,3 +897,48 @@ def test_recent_policy_migration_preserves_selection_cooldowns(tmp_path):
             (now - 10, now + 3600),
         )
     assert q.due(1, now) == []
+
+
+@pytest.mark.asyncio
+async def test_persistent_legco_failures_rotate_by_dataset_and_report_safe_transport(
+    tmp_path,
+):
+    from mcp_open_data_hk.resource_fetch import source_failure
+    import socket
+
+    s, rows = service_with_resources(tmp_path, count=5)
+    now = time.time()
+    with s.store.connect() as db:
+        for i, r in enumerate(rows):
+            r["url"] = f"https://app.legco.gov.hk/ScheduleDB/{i}.csv"
+            db.execute(
+                "UPDATE inventory_resources SET dataset=?,payload=? WHERE id=?",
+                ("legco-test" if i < 4 else "legco-extra", json.dumps(r), r["id"]),
+            )
+            db.execute(
+                "INSERT INTO resource_checks(id,status,checked,reason,validated) VALUES (?,'unavailable',?,'SOURCE_UNAVAILABLE',?)",
+                (r["id"], now - 200000 + i, now - 250000 if i == 3 else None),
+            )
+    q = RefreshQueue(s.resources.catalogue)
+    # Reuse the fixture's original dataset for setup before testing SQL grouping.
+    with s.store.connect() as db:
+        db.execute(
+            "INSERT INTO inventory_datasets SELECT generation,'legco-test',payload FROM inventory_datasets WHERE id='sample'"
+        )
+        db.execute(
+            "INSERT INTO inventory_datasets SELECT generation,'legco-extra',payload FROM inventory_datasets WHERE id='sample'"
+        )
+    q.prepare()
+    with s.store.connect() as db:
+        db.execute("UPDATE resource_review_policy SET failures=64,next_due=0")
+    selected = q.due(5, now)
+    assert {x["id"] for x in selected} == {rows[i]["id"] for i in (0, 3, 4)}
+
+    async def unavailable(*args, **kwargs):
+        raise source_failure(socket.gaierror("private value"))
+
+    s.resources.schema = unavailable
+    receipt = await q.run(s.resources, 5, 5)
+    assert receipt["transportFailures"] == {"dns": 3}
+    assert "private value" not in json.dumps(receipt)
+    assert [r["id"] for r in q.due(5, now + 10)] == [rows[1]["id"]]

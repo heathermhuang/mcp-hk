@@ -228,15 +228,24 @@ async def fetch(url, headers=None, maximum=MAX_BYTES, payload=None):
 def source_failure(exc):
     if isinstance(exc, ssl.SSLCertVerificationError):
         message = "Source TLS certificate could not be verified"
+        category = "tls_certificate"
     elif isinstance(exc, ssl.SSLError):
         message = "Source TLS negotiation failed"
+        category = "tls"
     elif isinstance(exc, socket.gaierror):
         message = "Source DNS lookup failed"
+        category = "dns"
     elif isinstance(exc, TimeoutError):
         message = "Source connection timed out"
+        category = "timeout"
     else:
         message = "Source download failed"
-    return DomainError("SOURCE_UNAVAILABLE", message, 502)
+        category = "download"
+    failure = DomainError("SOURCE_UNAVAILABLE", message, 502)
+    failure.transport_category = (
+        "connection" if isinstance(exc, ConnectionError) else category
+    )
+    return failure
 
 
 async def fetch_file(url, maximum=128_000_000):

@@ -65,8 +65,8 @@ test('known source failures settle once; newer schedules survive an older comple
   const storage=queueStore();await enqueueScheduled(storage,'restaurants',1000);
   const first=await nextScheduled(storage);await settleScheduled(storage,first,'failed');
   await enqueueScheduled(storage,'resources',2000);assert.equal(await nextScheduled(storage),undefined);
-  await enqueueScheduled(storage,'restaurants',3000);await settleScheduled(storage,first,'success');
-  assert.equal((await nextScheduled(storage)).scheduledAt,3000);
+  await enqueueScheduled(storage,'restaurants',123000);await settleScheduled(storage,first,'success');
+  assert.equal((await nextScheduled(storage)).scheduledAt,123000);
   await enqueueScheduled(storage,'population',2500);assert.equal((await nextScheduled(storage)).pack,'population');
   assert.equal((await scheduledStatus(storage)).length,2);
 });
@@ -161,4 +161,54 @@ test('scheduled success uses one call and no failure receipt',async()=>{
   let calls=0;
   await deliverScheduled(()=>({async runScheduled(){calls++;},async recordDeliveryFailure(){assert.fail();}}),'backup',456);
   assert.equal(calls,1);
+});
+
+test('two deliveries of the same scheduled occurrence admit only one dispatch',async()=>{
+  const storage=queueStore();
+  for(const pack of ['resources','backup']){
+    assert.equal(await enqueueScheduled(storage,pack,120000),true);
+    assert.equal(await enqueueScheduled(storage,pack,120000),false);
+    assert.equal(await enqueueScheduled(storage,pack,120300),false);
+    assert.equal(await enqueueScheduled(storage,pack,60000),false);
+    assert.equal(await enqueueScheduled(storage,pack,420000),true);
+  }
+});
+
+test('a late completion cannot replace a newer success or settle its job',async()=>{
+  const {commitMaintenance}=await import('./maintenance.ts');
+  const storage=queueStore(), owner=Date.now()+900000;
+  await enqueueScheduled(storage,'backup',60000);
+  const job=await nextScheduled(storage);
+  await storage.put('maintenanceLease',owner);
+  await storage.put('maintenanceStatus',{status:'success',sha256:'prior'});
+  await assert.rejects(commitMaintenance(storage,owner-1,job,{status:'failed'}),/expired/);
+  assert.equal((await storage.get('maintenanceStatus')).sha256,'prior');
+  assert.equal((await nextScheduled(storage)).state,'pending');
+  await commitMaintenance(storage,owner,job,{status:'success',sha256:'current'});
+  assert.equal(await nextScheduled(storage),undefined);
+  assert.equal((await storage.get('maintenanceStatus')).sha256,'current');
+});
+
+test('an interrupted infrequent pack is unknown after expiry, never silently retried',async()=>{
+  const {claimMaintenance,startScheduled,markMaintenance,commitMaintenance}=await import('./maintenance.ts');
+  const storage=queueStore();
+  await enqueueScheduled(storage,'restaurants',60000);
+  const first=await claimMaintenance(storage,'scheduled');
+  const owner=await startScheduled(storage,first);
+  await markMaintenance(storage,first,owner.pack,'container');
+  assert.equal(owner.state,'running');
+  assert.equal(await nextScheduled(storage),undefined);
+  const original=Date.now;
+  try {
+    Date.now=()=>first+1;
+    const second=await claimMaintenance(storage,'scheduled');
+    assert.equal((await scheduledStatus(storage))[0].state,'unknown');
+    assert.equal(await startScheduled(storage,second),undefined);
+    assert.equal(await enqueueScheduled(storage,'restaurants',60000),false);
+    await assert.rejects(commitMaintenance(storage,first,owner,{status:'success'}),/expired/);
+    await enqueueScheduled(storage,'restaurants',86460000);
+    const next=await startScheduled(storage,second);
+    await commitMaintenance(storage,second,next,{status:'success'});
+    assert.equal((await scheduledStatus(storage))[0].state,'success');
+  }finally{Date.now=original;}
 });
