@@ -1,39 +1,81 @@
-export const EXPECTED_REVIEW_POLICY = 'source-review-14';
+export const EXPECTED_REVIEW_POLICY = 'source-review-15';
 export function maintenanceRuntimeReady(value: unknown): boolean {
   return value !== null && typeof value === 'object' && 'sourceReviewPolicy' in value && value.sourceReviewPolicy === EXPECTED_REVIEW_POLICY;
 }
 
-type ScheduledJob = {pack: string; scheduledAt: number; state: 'pending' | 'success' | 'failed'};
+type ScheduledJob = {pack: string; scheduledAt: number; state: 'pending' | 'running' | 'unknown' | 'success' | 'failed'};
 type ScheduledJobs = Record<string, ScheduledJob>;
 const scheduledKey = 'scheduledMaintenance';
 const retainedPacks = ['restaurants', 'population', 'catalogue', 'backup'];
 
 /** Retain infrequent cron work before attempting the shared maintenance lease. */
 export async function enqueueScheduled(storage: DurableObjectStorage, pack: string, scheduledAt: number) {
-  if (!retainedPacks.includes(pack)) return;
-  await storage.transaction(async txn => {
-    const jobs = await txn.get<ScheduledJobs>(scheduledKey) || {};
-    if (!jobs[pack] || jobs[pack].scheduledAt < scheduledAt) {
-      jobs[pack] = {pack, scheduledAt, state:'pending'};
-      await txn.put(scheduledKey, jobs);
+  if(!Number.isSafeInteger(scheduledAt) || scheduledAt<0)throw Error('Invalid scheduled time');
+  const minute=Math.floor(scheduledAt/60000);
+  return storage.transaction(async txn => {
+    if (pack==='resources') {
+      const previous=await txn.get<number>('lastResourceMinute');
+      if (previous!=null && previous>=minute) return false;
+      await txn.put('lastResourceMinute',minute);
+      return true;
     }
+    if (!retainedPacks.includes(pack)) throw Error('Invalid scheduled pack');
+    const jobs = await txn.get<ScheduledJobs>(scheduledKey) || {};
+    if (jobs[pack] && Math.floor(jobs[pack].scheduledAt/60000)>=minute) return false;
+    jobs[pack] = {pack, scheduledAt, state:'pending'};
+    await txn.put(scheduledKey, jobs);
+    return true;
   });
 }
 
-/** Called only after the controller has acquired its existing exclusive lease. */
-export async function nextScheduled(storage: DurableObjectStorage): Promise<ScheduledJob | undefined> {
-  return Object.values(await storage.get<ScheduledJobs>(scheduledKey) || {})
-    .filter(job=>job.state==='pending')
+function pendingJob(jobs: ScheduledJobs) {
+  return Object.values(jobs).filter(job=>job.state==='pending')
     .sort((a,b)=>a.scheduledAt-b.scheduledAt)[0];
 }
 
-export async function settleScheduled(storage: DurableObjectStorage, job: ScheduledJob, state: 'success' | 'failed') {
-  await storage.transaction(async txn => {
-    const jobs = await txn.get<ScheduledJobs>(scheduledKey) || {};
-    if (jobs[job.pack]?.scheduledAt === job.scheduledAt) {
-      jobs[job.pack] = {...job, state};
-      await txn.put(scheduledKey, jobs);
-    }
+export async function nextScheduled(storage: DurableObjectStorage): Promise<ScheduledJob | undefined> {
+  return pendingJob(await storage.get<ScheduledJobs>(scheduledKey) || {});
+}
+
+/** Reserve the occurrence before dispatch. Never re-issue an interrupted job. */
+export async function startScheduled(storage: DurableObjectStorage, leaseUntil:number) {
+  return storage.transaction(async txn=>{
+    await checkLease(txn,leaseUntil);
+    const jobs=await txn.get<ScheduledJobs>(scheduledKey) || {};
+    const job=pendingJob(jobs);
+    if (!job) return;
+    job.state='running';
+    await txn.put(scheduledKey,jobs);
+    return job;
+  });
+}
+
+async function settleJob(txn: DurableObjectTransaction, job: ScheduledJob, state: 'success'|'failed'|'unknown') {
+  const jobs = await txn.get<ScheduledJobs>(scheduledKey) || {};
+  if (jobs[job.pack]?.scheduledAt === job.scheduledAt) {
+    jobs[job.pack] = {...job, state};
+    await txn.put(scheduledKey, jobs);
+  }
+}
+
+export async function settleScheduled(storage: DurableObjectStorage, job: ScheduledJob, state: 'success'|'failed'|'unknown') {
+  await storage.transaction(txn=>settleJob(txn,job,state));
+}
+
+export async function checkLease(storage: DurableObjectStorage | DurableObjectTransaction, leaseUntil: number) {
+  if (await storage.get('maintenanceLease')!==leaseUntil || Date.now()>=leaseUntil) {
+    throw Error('Maintenance lease expired');
+  }
+}
+
+export async function commitMaintenance(
+  storage: DurableObjectStorage, leaseUntil:number, job:ScheduledJob|undefined,
+  receipt: {status:'success'|'failed'|'unknown'; [key:string]:unknown},
+) {
+  await storage.transaction(async txn=>{
+    await checkLease(txn,leaseUntil);
+    if(job)await settleJob(txn,job,receipt.status);
+    await txn.put('maintenanceStatus',receipt);
   });
 }
 
@@ -106,7 +148,7 @@ export async function runScheduledTick(
     const reason = deferred ? 'busy' : message === 'DATA_RUNTIME_NOT_READY' ? 'not_ready'
       : message === 'Maintenance failed; previous backup retained' ? 'maintenance_failed' : 'runtime_error';
     const last = await storage.get<{status:string;attemptedAt?:string;error?:string}>('maintenanceStatus');
-    const failure = last?.status === 'failed' && Date.parse(last.attemptedAt || '') >= start
+    const failure = (last?.status === 'failed' || last?.status === 'unknown') && Date.parse(last.attemptedAt || '') >= start
       ? last.error : undefined;
     const entry = {pack, scheduledAt, reason, leaseUntil:lease || null, elapsedMs:Date.now()-start, failure};
     await storage.transaction(async txn => {
@@ -137,6 +179,11 @@ export async function claimMaintenance(storage: DurableObjectStorage, pack: stri
     if ((await txn.get<number>('maintenanceLease') || 0) > startedAt) throw Error('Maintenance already running');
     const prior = await txn.get<Progress>('maintenanceProgress');
     if (prior) {
+      const jobs=await txn.get<ScheduledJobs>(scheduledKey) || {};
+      for (const job of Object.values(jobs)) {
+        if (job.state==='running') job.state='unknown';
+      }
+      await txn.put(scheduledKey,jobs);
       const history = await txn.get<Progress[]>('interruptedMaintenance') || [];
       await txn.put('interruptedMaintenance', [prior, ...history.slice(0,19)]);
     }
@@ -160,7 +207,7 @@ export async function markMaintenance(storage: DurableObjectStorage, leaseUntil:
 
 export async function finishMaintenance(storage: DurableObjectStorage, leaseUntil: number) {
   await storage.transaction(async txn => {
-    if (await txn.get('maintenanceLease') !== leaseUntil) return;
+    if (await txn.get('maintenanceLease') !== leaseUntil || Date.now() >= leaseUntil) return;
     await txn.delete('maintenanceProgress');
     await txn.delete('maintenanceLease');
   });

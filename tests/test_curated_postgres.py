@@ -956,7 +956,9 @@ def test_official_address_a_b_b_history_queue_growth_and_health(model, monkeypat
         def __init__(self, value):
             self.value = json.dumps(value).encode()
 
-        def get(self, url, params):
+        def get(self, url, params, *, claim):
+            with conn.transaction():
+                claim()
             self.requests += 1
             return self.value, {}
 
@@ -1072,11 +1074,15 @@ def test_official_address_a_b_b_history_queue_growth_and_health(model, monkeypat
         from mcp_open_data_hk.curated.official_address_stage import usage
 
         class NoMatch(Fake):
-            def get(self, url, params):
+            def get(self, url, params, *, claim):
+                with conn.transaction():
+                    claim()
                 raise SourceRejected("SOURCE_NO_MATCH")
 
         class Interrupted(Fake):
-            def get(self, url, params):
+            def get(self, url, params, *, claim):
+                with conn.transaction():
+                    claim()
                 raise RuntimeError("simulated process interruption")
 
         for day, source in [(30, NoMatch(address_a)), (31, Interrupted(address_a))]:
@@ -1726,3 +1732,118 @@ def test_identical_truncated_errors_rotate_without_mutating_evidence(model):
             ).fetchone()["n"]
             == 8
         )
+
+
+@pytest.mark.parametrize(
+    "block", ["requests", "deadline", "midclaim", "bytes", "provider", "hold"]
+)
+def test_address_preflight_preserves_queue_turn_and_charge(model, block, monkeypatch):
+    import httpx
+    from psycopg.rows import dict_row
+    from mcp_open_data_hk.curated import official_ingest as ingest
+    from mcp_open_data_hk.curated import official_state as state
+
+    with connect(model[-1], autocommit=True, row_factory=dict_row) as conn:
+        state.migrate(conn)
+        conn.execute(
+            "INSERT INTO curated.official_address_queue(entity_id,next_due) VALUES('cr:local:12345678',now()-interval '1 day')"
+        )
+        job = state.begin_job(conn, "addresses", "2026-12-24T01:00:00Z")
+        collector = ingest.Collector(conn)
+        collector.close()
+        collector.client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: pytest.fail("No requests allowed outside the budget")
+            )
+        )
+        if block == "requests":
+            collector.request_limit = 0
+        elif block == "deadline":
+            collector.deadline = 0
+        elif block == "midclaim":
+            real_reserve = state.reserve
+
+            def delayed(conn):
+                reservation = real_reserve(conn)
+                collector.deadline = 0
+                return reservation
+
+            monkeypatch.setattr(state, "reserve", delayed)
+        elif block == "bytes":
+            collector.bytes = 64 * 1024 * 1024
+        elif block == "provider":
+            conn.execute(
+                "UPDATE curated.official_daily_budgets SET requests=500 WHERE provider='cr' AND day=CURRENT_DATE"
+            )
+        else:
+            state.hold(conn, 3600)
+        before = conn.execute("SELECT * FROM curated.official_daily_budgets").fetchall()
+        queue = conn.execute("SELECT * FROM curated.official_address_queue").fetchall()
+        try:
+            errors = ingest.collect_addresses(conn, collector, job, 1)
+            assert errors
+            assert (
+                conn.execute("SELECT * FROM curated.official_address_checks").fetchall()
+                == []
+            )
+            assert (
+                conn.execute("SELECT * FROM curated.official_address_queue").fetchall()
+                == queue
+            )
+            assert (
+                conn.execute(
+                    "SELECT * FROM curated.official_source_state WHERE family='address_scheduler'"
+                ).fetchone()
+                is None
+            )
+            assert (
+                conn.execute("SELECT * FROM curated.official_daily_budgets").fetchall()
+                == before
+            )
+            assert collector.requests == 0
+        finally:
+            collector.close()
+
+
+def test_admitted_address_timeout_keeps_both_charges_and_stops_before_next_claim(model):
+    import httpx
+    from psycopg.rows import dict_row
+    from mcp_open_data_hk.curated import official_ingest as ingest
+    from mcp_open_data_hk.curated import official_state as state
+    from mcp_open_data_hk.curated.official_address_stage import usage
+
+    with connect(model[-1], autocommit=True, row_factory=dict_row) as conn:
+        state.migrate(conn)
+        for entity in ("cr:local:12345678", "cr:local:87654321"):
+            conn.execute(
+                "INSERT INTO curated.official_address_queue(entity_id) VALUES(%s)",
+                (entity,),
+            )
+        job = state.begin_job(conn, "addresses", "2026-12-24T02:00:00Z")
+        collector = ingest.Collector(conn, request_limit=1)
+        collector.close()
+
+        def slow(request):
+            assert usage(conn)["attempts"] == 1
+            raise httpx.ConnectTimeout("mock")
+
+        collector.client = httpx.Client(transport=httpx.MockTransport(slow))
+        try:
+            errors = ingest.collect_addresses(conn, collector, job, 2)
+            assert [e["code"] for e in errors] == [
+                "SOURCE_NETWORK_FAILURE",
+                "RUN_REQUEST_OR_TIME_BUDGET",
+            ]
+            assert errors[-1]["dispatched"] is False
+            assert usage(conn)["attempts"] == 1 and collector.requests == 1
+            assert (
+                conn.execute(
+                    "SELECT count(*) n FROM curated.official_address_queue WHERE last_attempt IS NULL"
+                ).fetchone()["n"]
+                == 1
+            )
+            assert conn.execute(
+                "SELECT requests,bytes FROM curated.official_daily_budgets WHERE provider='cr' AND day=CURRENT_DATE"
+            ).fetchone() == {"requests": 1, "bytes": 8388608}
+        finally:
+            collector.close()

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {saveBackup, MAX_BACKUP, requireCheckpoint, safeOperationError, pruneCheckpoints} from './backup.ts';
+import {committedBackup,saveBackup, MAX_BACKUP, requireCheckpoint, safeOperationError, pruneCheckpoints} from './backup.ts';
 
 globalThis.FixedLengthStream = class extends TransformStream {
   constructor(length) {
@@ -10,7 +10,27 @@ globalThis.FixedLengthStream = class extends TransformStream {
 };
 function bucket() {
   const objects = new Map([['latest.snapshot.tar.gz', {data:new Uint8Array([9])}]]);
-  return {objects, async head(key) {const o=objects.get(key);return o ? {size:o.data.length,customMetadata:o.options?.customMetadata} : null;}, async put(key, body, options) {const data = typeof body === 'string' ? new TextEncoder().encode(body) : new Uint8Array(await new Response(body).arrayBuffer());objects.set(key, {data, options});}, async get(key) {const o=objects.get(key); return o ? {size:o.data.length, body:new Blob([o.data]).stream()} : null;}};
+  let count=0;
+  return {
+    objects,
+    async head(key) {
+      const o=objects.get(key);
+      return o ? {size:o.data.length,customMetadata:o.options?.customMetadata,etag:o.etag||'original'} : null;
+    },
+    async put(key, body, options) {
+      const data = typeof body === 'string' ? new TextEncoder().encode(body) : new Uint8Array(await new Response(body).arrayBuffer());
+      const prior=await this.head(key),cond=options?.onlyIf;
+      if(cond instanceof Headers && cond.get('If-None-Match')==='*' && prior)return null;
+      if(cond?.etagMatches && cond.etagMatches!==prior?.etag)return null;
+      objects.set(key, {data, options,etag:String(++count)});
+      return this.head(key);
+    },
+    async get(key) {
+      const o=objects.get(key);
+      return o ? {...await this.head(key),body:new Blob([o.data]).stream(),
+        json:async()=>JSON.parse(new TextDecoder().decode(o.data))} : null;
+    },
+  };
 }
 function source(bytes, length = bytes.length) {return new Response(new Uint8Array(bytes), {headers:{'content-length':String(length),'x-snapshot-sha256':'a'.repeat(64)}});}
 test('checkpoint uses streams and publishes recovery pointers after immutable upload', async () => {
@@ -75,6 +95,8 @@ test('failed publication preserves recoverable bytes and exposes both immutable 
   await assert.rejects(saveBackup({BACKUPS},source([2]),'resources',true));
   const rootKey=(await BACKUPS.head('latest.snapshot.tar.gz')).customMetadata.backupKey;
   assert.notEqual(rootKey,first.key);
+  const accepted=await committedBackup({BACKUPS});
+  assert.deepEqual([...new Uint8Array(await new Response(accepted.body).arrayBuffer())],[1]);
   assert.deepEqual([...BACKUPS.objects.get(rootKey).data],[2]);
   assert.equal(JSON.parse(new TextDecoder().decode(BACKUPS.objects.get('latest.json').data)).key,first.key);
 });
@@ -145,3 +167,39 @@ test('failed page deletion leaves the page available for retry',async()=>{
   await pruneCheckpoints(f.bucket,f.storage,f.now);
   assert.ok(expired.every(key=>!f.objects.has(key)));
 });
+
+test('a lease lost while the immutable bytes are streaming cannot advance recovery',async()=>{
+  const BACKUPS=bucket();
+  const prior=await saveBackup({BACKUPS},source([9]),'backup');
+  let owned=true;
+  const put=BACKUPS.put.bind(BACKUPS);
+  BACKUPS.put=async (key,...args)=>{
+    const result=await put(key,...args);
+    if (key.startsWith('rolling-resource-checkpoints/')) owned=false;
+    return result;
+  };
+  const guard=async()=>{if(!owned)throw Error('Maintenance lease expired');};
+  await assert.rejects(saveBackup({BACKUPS},source([2]),'resources',true,guard),/expired/);
+  assert.equal(JSON.parse(new TextDecoder().decode(BACKUPS.objects.get('latest.json').data)).key,prior.key);
+  assert.deepEqual([...BACKUPS.objects.get('latest.snapshot.tar.gz').data],[9]);
+});
+
+for (const pointer of ['latest.snapshot.tar.gz','latest.json']) {
+  test('stale completion cannot replace a later '+pointer,async()=>{
+    const BACKUPS=bucket();
+    await saveBackup({BACKUPS},source([1]),'backup');
+    const put=BACKUPS.put.bind(BACKUPS);
+    let called=false;
+    BACKUPS.put=async(key,...args)=>{
+      if (!called && key===pointer) {
+        called=true;
+        await saveBackup({BACKUPS},source([3]),'backup');
+      }
+      return put(key,...args);
+    };
+    await assert.rejects(saveBackup({BACKUPS},source([2]),'backup'),/changed/);
+    assert.deepEqual([...BACKUPS.objects.get('latest.snapshot.tar.gz').data],[3]);
+    const accepted=await committedBackup({BACKUPS});
+    assert.deepEqual([...new Uint8Array(await new Response(accepted.body).arrayBuffer())],[3]);
+  });
+}

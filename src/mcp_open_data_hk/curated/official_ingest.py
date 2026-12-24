@@ -34,6 +34,10 @@ from .official import (
 )
 
 
+class AdmissionDeferred(SourceRejected):
+    """The request did not leave the collector."""
+
+
 class Collector:
     def __init__(self, conn=None, request_limit=48):
         self.conn = conn
@@ -44,11 +48,30 @@ class Collector:
         self.deadline = time.monotonic() + 780
         self.client = httpx.Client(timeout=30, follow_redirects=False, trust_env=False)
 
-    def get(self, url, params=None):
-        self.requests += 1
-        if self.requests > self.request_limit or time.monotonic() > self.deadline:
+    def check_capacity(self):
+        if self.requests >= self.request_limit or time.monotonic() >= self.deadline:
             raise SourceRejected("RUN_REQUEST_OR_TIME_BUDGET")
-        reserved = state.reserve(self.conn) if self.conn else None
+        if self.bytes >= 64 * 1024 * 1024:
+            raise SourceRejected("RUN_BYTE_OR_TIME_BUDGET")
+
+    def get(self, url, params=None, *, claim=None):
+        if claim is None:
+            self.check_capacity()
+            reserved = state.reserve(self.conn) if self.conn else None
+        else:
+            if self.conn is None:
+                raise ValueError("Address dispatch requires the owner connection")
+            # Pre-dispatch failures roll back the reservation, address claim
+            # and queue turn. Only a committed claim can be sent.
+            try:
+                self.check_capacity()
+                with self.conn.transaction():
+                    reserved = state.reserve(self.conn)
+                    claim()
+                    self.check_capacity()
+            except SourceRejected as exc:
+                raise AdmissionDeferred(str(exc)) from exc
+        self.requests += 1
         read_started = time.monotonic()
         with self.client.stream("GET", url, params=params) as response:
             check = {
@@ -425,6 +448,7 @@ def collect_addresses(conn, collector, job_id, limit):
     targets = address_targets(conn, limit)
     failures = []
     outcomes = Counter()
+    deferred_reason = None
     for target in targets:
         entity = target["entity_id"]
         scope, brn = entity.split(":")[1:]
@@ -436,8 +460,8 @@ def collect_addresses(conn, collector, job_id, limit):
         }
         cap, outcome = None, "success"
         check_start = len(collector.checks)
-        # Claim before the read; a crash leaves a bounded per-entity hold.
-        with conn.transaction():
+
+        def claim_target():
             conn.execute(
                 "UPDATE curated.official_address_queue SET last_attempt=now(),next_due=now()+interval '1 day',outcome='unknown' WHERE entity_id=%s",
                 (entity,),
@@ -450,8 +474,9 @@ def collect_addresses(conn, collector, job_id, limit):
                 "INSERT INTO curated.official_address_checks(job_id,entity_id,outcome,retry_category,cohort) VALUES(%s,%s,'unknown','interrupted_or_unknown',%s)",
                 (job_id, entity, target["cohort"]),
             )
+
         try:
-            body, headers = collector.get(url, params)
+            body, headers = collector.get(url, params, claim=claim_target)
             previous = conn.execute(
                 "SELECT c.capture_id,c.body,c.transform_sha256,q.latest_observation FROM curated.official_address_queue q LEFT JOIN curated.official_captures c ON c.capture_id=q.latest_capture WHERE q.entity_id=%s",
                 (entity,),
@@ -500,6 +525,9 @@ def collect_addresses(conn, collector, job_id, limit):
                 if isinstance(exc, SourceRejected)
                 else "SOURCE_NETWORK_FAILURE"
             )
+            if isinstance(exc, AdmissionDeferred):
+                deferred_reason = outcome
+                break
             failures.append({"entityId": entity, "code": outcome})
         outcomes[outcome] += 1
         category, days = retry(outcome)
@@ -527,8 +555,10 @@ def collect_addresses(conn, collector, job_id, limit):
         (
             Jsonb(
                 {
-                    "status": "partial" if failures else "success",
+                    "status": "partial" if failures or deferred_reason else "success",
                     "selected": len(targets),
+                    "notDispatched": len(targets) - sum(outcomes.values()),
+                    "deferredReason": deferred_reason,
                     "attempted": sum(outcomes.values()),
                     "outcomes": dict(outcomes),
                     "failures": len(failures),
@@ -536,6 +566,10 @@ def collect_addresses(conn, collector, job_id, limit):
             ),
         ),
     )
+    if deferred_reason:
+        failures.append(
+            {"group": "addresses", "code": deferred_reason, "dispatched": False}
+        )
     return failures
 
 

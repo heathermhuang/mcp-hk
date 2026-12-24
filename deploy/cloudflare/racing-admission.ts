@@ -61,10 +61,25 @@ export class RacingAdmission {
     this.sql.exec("INSERT INTO racing_admissions VALUES(?,?,?,?,'pending',NULL)",id,day,now,MAX_BODY);
     return {allowed:true,id};
   }
+  // Exact read-only check against the private SQLite-to-controller mapping.
+  // A match confirms the charged unknown, never whether delivery occurred.
+  verifyTimeout(id:string){
+    if(!/^[a-f0-9]{32}$/.test(id))throw Error('INVALID_RACING_RECEIPT');
+    const rows=this.sql.exec("SELECT 1 FROM racing_admissions WHERE id=? AND state='pending' AND code='ConnectTimeout' AND bytes=?",id,MAX_BODY);
+    return {matches:[...rows].length===1};
+  }
   settle(id:string,state:string,bytes:number,code:string|null){
     if(!['success','held','unknown','reviewed_parser'].includes(state)||!Number.isInteger(bytes)||bytes<0||bytes>MAX_BODY||code!==null&&!/^[A-Za-z0-9_]{1,80}$/.test(code))throw new Error('RACING_ADMISSION_SETTLEMENT');
     const row=[...this.sql.exec('SELECT state,code FROM racing_admissions WHERE id=?',id)][0];
     if(!row)throw new Error('RACING_ADMISSION_NOT_FOUND');
+    if(row.state==='pending' && row.code!==null && row.code!=='REDIRECT_INSPECTION'){
+      if(state==='unknown' && row.code===code && bytes===MAX_BODY)return {settled:false};
+      throw Error('RACING_UNKNOWN_REQUIRES_RECONCILIATION');
+    }
+    if(state==='unknown'){
+      bytes=MAX_BODY;
+      if(!code || code==='REDIRECT_INSPECTION')code='REQUEST_UNKNOWN';
+    }
     if(state==='reviewed_parser'){
       if(row.state==='settled'&&['PUBLIC_RESULTS_LAYOUT_DRIFT','INVALID_RACING_ID','UNKNOWN_RESULT_CODE'].includes(String(row.code)))return {settled:true};
       if(row.state!=='held'||!['PUBLIC_RESULTS_LAYOUT_DRIFT','INVALID_RACING_ID','UNKNOWN_RESULT_CODE'].includes(String(row.code)))throw new Error('RACING_HOLD_NOT_REVIEWABLE');

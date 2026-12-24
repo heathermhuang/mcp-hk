@@ -99,3 +99,23 @@ test('meeting isolation preserves the charge, exact parser and all unrelated sou
  assert.throws(()=>admission.isolateMeeting(id(2),digest));
  assert.equal(admission.reserve(id(3),now).allowed,false);
 });
+
+test('a charged unknown timeout cannot be rewritten by a late ordinary success',()=>{
+ const {admission}=store();
+ admission.reserve(id(1),now);
+ admission.settle(id(1),'unknown',409600,'ConnectTimeout');
+ assert.throws(()=>admission.settle(id(1),'success',0,null),/UNKNOWN/);
+ assert.equal(admission.reserve(id(2),now+86400000).allowed,false);
+ assert.equal(admission.report(now).chargedBytes,409600);
+});
+
+test('operator timeout comparison returns only a boolean and never changes a hold',()=>{
+ const {admission}=store();
+ admission.reserve(id(1),now);
+ assert.deepEqual(admission.verifyTimeout(id(1)),{matches:false});
+ admission.settle(id(1),'unknown',409600,'ConnectTimeout');
+ const before=admission.report(now);
+ assert.deepEqual(admission.verifyTimeout(id(1)),{matches:true});
+ assert.deepEqual(admission.verifyTimeout(id(2)),{matches:false});
+ assert.deepEqual(admission.report(now),before);
+});
