@@ -698,3 +698,18 @@ checks and outstanding accepted debt. Policy updates after version 12 retain
 selection cooldowns. A reserved, unknown or held racing source attempt stops
 automatic collection before unrelated meetings can be relabelled. Existing
 held meetings, request charges and accepted results remain intact.
+
+### Scheduled delivery and retained fixtures
+
+Use the private scheduleDeliveryFailures history to correlate an exception at
+the calling Worker with recentScheduleIssues and interruptedMaintenance. Match
+the pack and scheduled timestamp before counting events. A fresh connection
+records only error flags and timing after a failed call. It never resends the
+maintenance operation. Overload skips the extra call. If the Worker itself is
+terminated there may be no delivery receipt. Neither a missing flag nor a
+later successful checkpoint establishes the cause of an interruption.
+
+During a racing source hold, retained calendar entries with a positive race
+count can become pending when their date passes. They require no network
+request. A pending entry does not establish results. Existing jobs, holds,
+charges and published meetings are unchanged.

@@ -127,3 +127,38 @@ test('container errors carry only an approved failure stage and category',async(
     assert.equal(maintenanceFailure(response),'Maintenance source returned 500'+expected);
   }
 });
+
+test('an interrupted RPC reports only safe flags on a fresh connection and remains failed',async()=>{
+  const {deliverScheduled,recordDeliveryFailure}=await import('./maintenance.ts');
+  const storage=queueStore();
+  const interrupted=Object.assign(new Error('private query or token'),{retryable:true,remote:true});
+  let connections=0,attempts=0;
+  const connect=()=>{
+    const connection=++connections;
+    return {
+      async runScheduled(){attempts++;throw interrupted;},
+      async recordDeliveryFailure(entry){
+        assert.equal(connection,2);
+        await recordDeliveryFailure(storage,entry);
+        await recordDeliveryFailure(storage,entry);
+      },
+    };
+  };
+  await assert.rejects(deliverScheduled(connect,'resources',123),err=>err===interrupted);
+  assert.equal(attempts,1);
+  assert.equal(connections,2);
+  const rows=await storage.get('scheduleDeliveryFailures');
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].retryable,true);
+  assert.equal(rows[0].remote,true);
+  assert.doesNotMatch(JSON.stringify(rows),/private|token|query/);
+  for(let i=0;i<24;i++)await recordDeliveryFailure(storage,{...rows[0],scheduledAt:i});
+  assert.equal((await storage.get('scheduleDeliveryFailures')).length,20);
+});
+
+test('scheduled success uses one call and no failure receipt',async()=>{
+  const {deliverScheduled}=await import('./maintenance.ts');
+  let calls=0;
+  await deliverScheduled(()=>({async runScheduled(){calls++;},async recordDeliveryFailure(){assert.fail();}}),'backup',456);
+  assert.equal(calls,1);
+});

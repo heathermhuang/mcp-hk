@@ -50,7 +50,7 @@ class Node:
     def walk(self, tag):
         for child in self.children:
             if isinstance(child, Node):
-                if child.tag == tag:
+                if tag is None or child.tag == tag:
                     yield child
                 yield from child.walk(tag)
 
@@ -159,6 +159,53 @@ def position_values(node, label):
     return values
 
 
+def report_balances(cells, category, header_found):
+    """Keep plain debenture amounts separate from typed L/S/P positions."""
+    interests = []
+    amounts = {}
+    for phase, cell in zip(("before", "after"), cells[-2:]):
+        raw = text(cell)
+        if category == 4 and raw and not any(cell.walk("tr")):
+            # Accept one numeric field only, with conventional optional
+            # thousands separators. Never concatenate distinct display rows.
+            if not header_found:
+                raise ValueError("SUMMARY_UNTYPED_BALANCE_HEADER")
+            if any(
+                c.tag not in {"span", "font", "b", "strong", "div", "br"}
+                for c in cell.walk(None)
+            ):
+                raise ValueError("SUMMARY_UNTYPED_BALANCE_MARKUP")
+            fragments = [
+                part
+                for node in [cell, *cell.walk(None)]
+                for part in node.children
+                if isinstance(part, str) and part.strip()
+            ]
+            if len(fragments) != 1:
+                raise ValueError("SUMMARY_UNTYPED_BALANCE_MULTIPLE")
+            if (
+                not re.fullmatch(
+                    r"(?:[0-9]{1,40}|[0-9]{1,3}(?:,[0-9]{3}){1,13})(?:\.[0-9]{1,30})?",
+                    raw,
+                )
+                or len(raw.partition(".")[0].replace(",", "")) > 40
+            ):
+                # A failed ordinary run retains a structural reason, never
+                # the source text. Do not guess a missing value or unit.
+                if raw in {"-", "—", "N/A"}:
+                    raise ValueError("SUMMARY_UNTYPED_BALANCE_PLACEHOLDER")
+                if re.fullmatch(r"[0-9,.]+\s*\([LSP]\)", raw):
+                    raise ValueError("SUMMARY_UNTYPED_BALANCE_SUFFIX")
+                raise ValueError("SUMMARY_UNTYPED_BALANCE_OTHER")
+            amounts[phase] = raw
+        else:
+            interests.extend(position_values(cell, phase))
+    result = {"interests": interests}
+    if amounts:
+        result["debenture_balances_as_disclosed"] = amounts
+    return result
+
+
 def parse_report(body, day, category):
     root = Document(body).root
     content = text(root)
@@ -262,10 +309,7 @@ def parse_report(body, day, category):
                 "reason_as_disclosed": values[6],
                 "shares_involved_as_disclosed": values[8 if category == 4 else 7],
                 "average_price_as_disclosed": values[9 if category == 4 else 8] or None,
-                "interests": position_values(
-                    cells[10 if category == 4 else 9], "before"
-                )
-                + position_values(cells[11 if category == 4 else 10], "after"),
+                **report_balances(cells, category, header_found),
                 "revision": {
                     "remarks": remarks or None,
                     "amends": revised[1] if revised else None,

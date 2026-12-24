@@ -582,3 +582,28 @@ def test_unrelated_or_unknown_source_hold_cannot_be_scoped(model):
             summary_review=review,
         )
     assert not source.calls
+
+
+def test_scalar_debenture_passes_four_report_restore_and_pinned_detail(model, tmp_path):
+    from test_hkex_daily import scalar_report
+
+    class DebentureSource(Source):
+        def get(self, path, headers):
+            status, body, meta = super().get(path, headers)
+            if path.endswith("C4.htm"):
+                body = scalar_report()
+            return status, body, meta
+
+    source = DebentureSource()
+    result = intake(model, source)
+    assert result["state"] == "staged" and len(source.calls) == 5
+    assert model["reader"].status()["state"] == "not_published"
+    proof = qualify(model, result, tmp_path)
+    assert set(proof["allTables"]) == set(store.TABLES)
+    page = model["reader"].query("disclosures", {"version": result["version"]})
+    row = next(r for r in page["data"] if r["category"] == 4)
+    detail = model["reader"].query(
+        "disclosure", {"recordId": row["id"], "version": result["version"]}
+    )
+    assert detail["data"] == row and not row["interests"]
+    assert row["debenture_balances_as_disclosed"]["before"] == "0"

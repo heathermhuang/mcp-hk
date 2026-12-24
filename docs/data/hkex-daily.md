@@ -107,3 +107,18 @@ Data tools/routes require the existing private backend plus
 This remains independent of `WEBB_SDI_ARCHIVE_ENABLED` and full-filing policy modes.
 The bilingual `/hkex` browser shows date/gap/check status and selected-page ZIPs
 with JSON, spreadsheet-safe CSV, schema, notice, provenance and per-file hashes.
+
+### Debenture balances
+
+Category 4 may carry a plain numeric amount instead of a nested position
+table. Preserve each such amount as a decimal string exactly as displayed in
+`debenture_balances_as_disclosed.before` or `.after`. Only the observed phases
+are present. Use the report's currency field separately. A plain amount
+does not establish a share count, direction or percentage. The existing
+`interests` list includes only typed positions.
+
+A scalar requires a recognized category 4 header, a validated 3C or 3D
+row, one visible numeric fragment and well-formed optional thousands groups.
+Unrecognized text, missing-value markers, unsafe markup and ambiguous
+fragments fail validation. The receipt stores a bounded reason without
+the source text. All four current reports and the restore gate still apply.

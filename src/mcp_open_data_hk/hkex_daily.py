@@ -263,7 +263,7 @@ def register_mcp(server, current):
 
     @server.tool(annotations={"readOnlyHint": True, "destructiveHint": False})
     async def hk_hkex_latest_disclosure(recordId: str, version: str) -> dict:
-        """Read a returned HKEX daily-summary record in its pinned source version, including separate before/after long/short/lending positions, reason and price as disclosed, and source amendment remarks. Unknown dates remain unknown; full filing text is not fetched by this tool."""
+        """Read a returned HKEX daily-summary record in its pinned source version, including separate before/after long/short/lending positions, reason and price as disclosed, and source amendment remarks. For debentures, preserve any debenture_balances_as_disclosed by phase with currency_as_disclosed. A plain amount has no inferred share count, direction or percentage. Unknown dates remain unknown; full filing text is not fetched by this tool."""
         return await current().hkex_daily.query(
             "disclosure", {"version": version}, recordId
         )

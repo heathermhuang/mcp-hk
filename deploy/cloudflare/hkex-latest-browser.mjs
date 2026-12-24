@@ -15,20 +15,28 @@ try{
  for(const lang of ['en','zh-Hant'])for(const width of [320,390,768,1280]){
   const context=await browser.newContext({viewport:{width,height:900},acceptDownloads:true}),page=await context.newPage();let fail=false,held=false;
   page.on('pageerror',e=>errors.push(e.message));await context.route('https://hk.app/**',r=>r.abort());
+  const scalar=width===390;
+  const sample=scalar?{...row,form:'3C',category:4,instrument:'debenture',currency_as_disclosed:'USD',interests:[],debenture_balances_as_disclosed:{before:'0',after:'9,007,199,254,740,993.00000001'}}:row;
   if(!real)await context.route('**/api/v1/hkex/latest/**',async r=>{const u=new URL(r.request().url());let data;
    if(u.pathname.endsWith('/notice'))return r.fulfill({status:200,contentType:'text/plain',body:'Source: Hong Kong Exchanges and Clearing Limited (HKEX). Test notice; licence not asserted.'});
    if(u.pathname.endsWith('/status'))data={source:'hkex_daily_summary',state:'available',version,coverage:{latestSummaryDate:'2026-10-23',rows:2},updater:{lastChecked:'2026-10-26T00:00:00Z',lastSuccessfulRead:'2026-10-26T00:00:00Z',holdCode:held?'SOURCE_ACCESS_HOLD':null,lastRun:{state:held?'failed':'unchanged'}}};
    else if(fail)return r.fulfill({status:503,contentType:'application/json',body:'{"error":{"code":"PACK_UNAVAILABLE"}}'});
-   else if(u.pathname.endsWith('/disclosures')){assert.equal(u.searchParams.get('version'),version);data=envelope([row],u.searchParams.has('cursor')?null:'signed-fixture-cursor');}
-   else data=envelope(row);
+   else if(u.pathname.endsWith('/disclosures')){assert.equal(u.searchParams.get('version'),version);data=envelope([sample],u.searchParams.has('cursor')?null:'signed-fixture-cursor');}
+   else data=envelope(sample);
    await r.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
   });
   await page.goto(origin+'/hkex?lang='+lang);await openSourceExplorer(page);await page.locator('#daily-workspace').waitFor({state:'visible'});await page.locator('#daily-list button').first().click();await page.locator('#daily-detail-section').waitFor({state:'visible'});
   assert.equal(await page.locator('#daily-detail-title').evaluate(e=>e===document.activeElement),true);
   assert.match(await page.locator('#daily-detail').innerText(),lang==='en'?/Unknown/:/未知/);
-  if(!real){assert.match(await page.locator('#daily-detail').innerText(),/9007199254740993\.00000001/);assert.match(await page.locator('#daily-gaps').innerText(),/2026-10-19/);}
+  if(!real){const detail=await page.locator('#daily-detail').innerText();
+   if(scalar){
+    assert.match(detail,/9,007,199,254,740,993\.00000001/);
+    assert.match(detail,lang==='en'?/Debenture balance as disclosed · 0/:/原披露債權證結餘 · 0/);
+    assert.doesNotMatch(detail,/0%/);
+   }else assert.match(detail,/9007199254740993\.00000001/);assert.match(await page.locator('#daily-gaps').innerText(),/2026-10-19/);}
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   const waiting=page.waitForEvent('download');await page.locator('#daily-export').click();const d=await waiting,b=await readFile(await d.path()),files=unzip(b),manifest=JSON.parse(files.get('manifest.json'));assert.equal(manifest.view,'hkex_daily_summary');assert.equal(manifest.rowCount,real?20:1);assert.match(files.get('NOTICE.txt').toString(),/HKEX/);for(const f of manifest.files)assert.equal(createHash('sha256').update(files.get(f.file)).digest('hex'),f.sha256);assert.equal(JSON.parse(files.get('records.json'))[0].filed_date,null);
+  if(!real&&scalar)assert.deepEqual(JSON.parse(files.get('records.json'))[0].debenture_balances_as_disclosed,sample.debenture_balances_as_disclosed);
   await page.locator('#daily-next').click();await page.locator('#daily-previous').waitFor({state:'visible'});assert.equal(await page.locator('#daily-detail-section').isVisible(),false);
   await page.locator('#daily-stock').fill('00595');await page.locator('#daily-search').evaluate(f=>f.requestSubmit());await page.waitForFunction(()=>document.querySelector('#daily-list button')?.textContent.includes('00595'));await page.locator('#daily-list button').first().click();await page.locator('#daily-detail-section').waitFor({state:'visible'});
   await page.screenshot({path:new URL(`${real?'real':'synthetic'}-${lang}-${width}.png`,out).pathname,fullPage:true});
