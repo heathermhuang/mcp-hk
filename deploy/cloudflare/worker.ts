@@ -7,7 +7,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,poppyDiscovery} from './agent-auth';
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
-import {canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
+import {deliverScheduled, recordDeliveryFailure, type DeliveryFailure, canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
 import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_REVIEW_POLICY, enqueueScheduled, nextScheduled, settleScheduled, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
@@ -169,6 +169,10 @@ export class McpContainer extends Container<Env> {
       const receipt=await saveBackup(this.env,response,'racing-operator');
       return {...await this.acceptRacingCandidate(response,receipt),...(inspectionReceipt?{inspection:inspectionReceipt}:{})};
     } finally {await this.releaseSeedLease(owner);}
+  }
+
+  async recordDeliveryFailure(entry: DeliveryFailure) {
+    await recordDeliveryFailure(this.ctx.storage,entry);
   }
 
   async runScheduled(pack: string, scheduledAt: number) {
@@ -354,6 +358,7 @@ export class McpContainer extends Container<Env> {
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
       maintenanceProgress: await this.ctx.storage.get('maintenanceProgress') || null,
       interruptedMaintenance: await this.ctx.storage.get('interruptedMaintenance') || [],
+      scheduleDeliveryFailures: await this.ctx.storage.get('scheduleDeliveryFailures') || [],
       recentScheduleIssues: (await this.ctx.storage.get('recentScheduleIssues')) || [],
       now: Date.now(), maintenance: await this.operationsStatus(), scheduled: await scheduledStatus(this.ctx.storage)};
   }
@@ -508,6 +513,6 @@ export default {
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const pack = scheduledPack(controller.cron);
-    ctx.waitUntil(env.APP.get(env.APP.idFromName('production')).runScheduled(pack, controller.scheduledTime));
+    ctx.waitUntil(deliverScheduled(() => env.APP.get(env.APP.idFromName('production')),pack,controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

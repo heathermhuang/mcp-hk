@@ -453,3 +453,58 @@ def test_shared_hold_stops_before_relabelling_an_unrelated_meeting(service, stat
             tuple(r) for r in db.execute("SELECT state,bytes FROM racing_attempts")
         ] == [(state, 409600)]
     assert result == {"state": "held", "code": "RACING_SOURCE_HELD"}
+
+
+def test_held_source_still_tracks_retained_past_fixture_without_requests(
+    service, monkeypatch
+):
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    day = (now.date() - timedelta(days=1)).isoformat()
+    store = service.racing.store
+    with store.connect() as db:
+        db.execute(
+            "INSERT INTO racing_attempts(at,url,state,bytes,error) VALUES(1,'fixture','unknown',409600,'ConnectTimeout')"
+        )
+        for period in {day[:7], now.date().isoformat()[:7]}:
+            db.execute(
+                "INSERT INTO racing_calendar VALUES(?,?,?,?,?)",
+                (
+                    period,
+                    now.isoformat(),
+                    "available",
+                    json.dumps(
+                        {
+                            "meetings": [
+                                {"date": day, "venue": "HV", "plannedRaces": 8},
+                                {"date": day, "venue": "ST", "plannedRaces": 0},
+                                {
+                                    "date": now.date().isoformat(),
+                                    "venue": "HV",
+                                    "plannedRaces": 8,
+                                },
+                            ]
+                        }
+                    ),
+                    "{}",
+                ),
+            )
+    monkeypatch.setattr(
+        store,
+        "discover_due",
+        lambda: pytest.fail("no live calendar lookup during a source hold"),
+    )
+    for _ in range(2):
+        assert service.racing.advance() == {
+            "state": "held",
+            "code": "RACING_SOURCE_HELD",
+        }
+    with store.connect() as db:
+        assert list(
+            map(tuple, db.execute("SELECT day,venue,state FROM racing_queue"))
+        ) == [(day, "HV", "pending")]
+        assert list(
+            map(tuple, db.execute("SELECT state,bytes FROM racing_attempts"))
+        ) == [("unknown", 409600)]
+        assert db.execute("SELECT COUNT(*) FROM racing_accepted").fetchone()[0] == 0

@@ -738,6 +738,32 @@ class RacingStore(ResultsStore):
             "eligibleMeetings": len(eligible),
         }
 
+    def queue_retained(self, today):
+        # A source hold may span month-end. Reconcile only dated fixtures
+        # from retained, available calendars. Never re-open an existing
+        # job (including a hold), infer a cancellation or request a page.
+        with self.connect() as db:
+            missing = db.execute(
+                """
+                SELECT json_extract(m.value,'$.date') AS day,
+                       json_extract(m.value,'$.venue') AS venue
+                FROM racing_calendar c, json_each(c.payload,'$.meetings') m
+                WHERE c.state='available' AND json_extract(m.value,'$.date')<?
+                  AND substr(json_extract(m.value,'$.date'),1,7)=c.period
+                  AND json_type(m.value,'$.plannedRaces')='integer'
+                  AND json_extract(m.value,'$.plannedRaces')>0
+                  AND NOT EXISTS (
+                    SELECT 1 FROM racing_queue q
+                    WHERE q.day=json_extract(m.value,'$.date')
+                      AND q.venue=json_extract(m.value,'$.venue')
+                  )
+                ORDER BY day DESC, venue LIMIT 16
+                """,
+                (today.isoformat(),),
+            ).fetchall()
+        if missing:
+            self.enqueue([{"date": r["day"], "venue": r["venue"]} for r in missing])
+
     def discover_due(self, client=None):
         now = datetime.now(timezone.utc)
         period = now.strftime("%Y-%m")
@@ -753,30 +779,7 @@ class RacingStore(ResultsStore):
             ]
             if eligible:
                 self.enqueue(eligible)
-            # A source hold may span month-end. Reconcile only dated fixtures
-            # from retained, available calendars. Never re-open an existing
-            # job (including a hold), infer a cancellation or request a page.
-            with self.connect() as db:
-                missing = db.execute(
-                    """
-                    SELECT json_extract(m.value,'$.date') AS day,
-                           json_extract(m.value,'$.venue') AS venue
-                    FROM racing_calendar c, json_each(c.payload,'$.meetings') m
-                    WHERE c.state='available' AND c.period<?
-                      AND substr(json_extract(m.value,'$.date'),1,7)=c.period
-                      AND json_type(m.value,'$.plannedRaces')='integer'
-                      AND json_extract(m.value,'$.plannedRaces')>0
-                      AND NOT EXISTS (
-                        SELECT 1 FROM racing_queue q
-                        WHERE q.day=json_extract(m.value,'$.date')
-                          AND q.venue=json_extract(m.value,'$.venue')
-                      )
-                    ORDER BY day DESC, venue LIMIT 16
-                    """,
-                    (period,),
-                ).fetchall()
-            if missing:
-                self.enqueue([{"date": r["day"], "venue": r["venue"]} for r in missing])
+            self.queue_retained(now.date())
             return {"state": "unchanged"}
         return self.calendar(now.year, now.month, client)
 

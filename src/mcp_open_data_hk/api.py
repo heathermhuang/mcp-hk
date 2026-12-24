@@ -227,6 +227,7 @@ def create_app(service=None):
             "sourceReviewPolicy": REVISION,
             "resourceLookup": "shared-id-1",
             "racingPipeline": "results-r2-v1",
+            "racingQueuePolicy": "retained-fixtures-2",
             "racingProfilesPipeline": "profile-observations-r2-v1",
         }
 

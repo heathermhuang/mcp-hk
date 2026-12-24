@@ -11,6 +11,7 @@ import time
 import urllib.request
 import zipfile
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
@@ -317,6 +318,9 @@ class Racing:
         except (OSError, ValueError):
             return {"state": "held", "code": "RACING_ADMISSION_NOT_CONFIRMED"}
         if blocked:
+            # The local calendar can cross into a new day during a hold.
+            # Only account for fixtures already observed, never attempt a read.
+            self.store.queue_retained(datetime.now(timezone.utc).date())
             return blocked
         # Discovery is one independently budgeted step; ingestion resumes next tick.
         try:

@@ -165,3 +165,47 @@ export async function finishMaintenance(storage: DurableObjectStorage, leaseUnti
     await txn.delete('maintenanceLease');
   });
 }
+
+// An interrupted RPC can bypass the controller's catch block entirely.
+// Record only transport flags on a fresh stub. Never replay collection.
+export type DeliveryFailure = {
+  pack:string; scheduledAt:number; elapsedMs:number;
+  retryable:boolean; overloaded:boolean; remote:boolean;
+};
+
+type ScheduledControllerStub = {
+  runScheduled(pack:string,scheduledAt:number):Promise<unknown>;
+  recordDeliveryFailure(entry:DeliveryFailure):Promise<void>;
+};
+
+export async function deliverScheduled(
+  connect:()=>ScheduledControllerStub, pack:string,scheduledAt:number,
+) {
+  const started = Date.now();
+  try {
+    await connect().runScheduled(pack,scheduledAt);
+  } catch (error) {
+    const flags: Partial<Pick<DeliveryFailure,"retryable"|"overloaded"|"remote">> =
+      error instanceof Error ? error as Error & Partial<DeliveryFailure> : {};
+    const entry = {
+      pack,scheduledAt,elapsedMs:Date.now()-started,
+      retryable:flags.retryable===true, overloaded:flags.overloaded===true, remote:flags.remote===true,
+    };
+    // Avoid sending more work to an overloaded object.
+    if (!entry.overloaded) {
+      try { await connect().recordDeliveryFailure(entry); }
+      catch { console.error(JSON.stringify({event:'schedule_receipt_unavailable',...entry})); }
+    } else {
+      console.error(JSON.stringify({event:'schedule_overload',...entry}));
+    }
+    throw error;
+  }
+}
+
+export async function recordDeliveryFailure(storage:DurableObjectStorage, entry:DeliveryFailure) {
+  await storage.transaction(async txn=>{
+    const rows=await txn.get<DeliveryFailure[]>('scheduleDeliveryFailures') || [];
+    if(rows.some(row=>row.pack===entry.pack && row.scheduledAt===entry.scheduledAt)) return;
+    await txn.put('scheduleDeliveryFailures',[entry,...rows.slice(0,19)]);
+  });
+}
