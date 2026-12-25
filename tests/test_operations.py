@@ -4,6 +4,7 @@ import json
 import tarfile
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -281,3 +282,73 @@ def test_operator_failure_phase_is_bounded_and_does_not_expose_details(
         assert r.status_code == 500
         assert r.headers.get("X-Mcp-Maintenance-Failure") == step + "/sqlite"
         assert "PRIVATE_SOURCE" not in r.text + str(r.headers)
+
+
+def test_checkpoint_packs_schema_blobs_for_shared_gzip_without_changing_live_rows(
+    operational, tmp_path, monkeypatch
+):
+    import sqlite3
+    import zlib
+    from mcp_open_data_hk import operations
+    from mcp_open_data_hk.catalogue_store import CatalogueStore
+
+    CatalogueStore(operational)
+    original = {}
+    with operational.connect() as db:
+        for i in range(500):
+            text = json.dumps(
+                {
+                    "fields": [
+                        {"name": f"field-{j}", "types": ["number", "string"]}
+                        for j in range(50)
+                    ],
+                    "source": f"fixture-{i}",
+                    "label": "香港",
+                },
+                ensure_ascii=False,
+            )
+            original[str(i)] = (text, zlib.compress(text.encode()))
+            db.execute(
+                "INSERT INTO resource_variants(key,resource,schema_json) VALUES (?,?,?)",
+                (str(i), "fixture", original[str(i)][i % 2]),
+            )
+        before = db.execute("PRAGMA page_size").fetchone()[0]
+    monkeypatch.setattr(operations, "LARGE_DATABASE", 1)
+    path, digest = checkpoint(operational.path, compresslevel=1)
+    target = tmp_path / "packed" / "recovered.sqlite3"
+    restore(path.read_bytes(), digest, str(target))
+    with sqlite3.connect(target) as db:
+        assert db.execute("PRAGMA page_size").fetchone()[0] == 16384
+        saved = dict(db.execute("SELECT key,schema_json FROM resource_variants"))
+        assert set(saved) == set(original)
+        for key, blob in saved.items():
+            assert zlib.decompress(blob) == original[key][0].encode()
+            assert blob[2] & 7 == 3
+    with operational.connect() as db:
+        assert db.execute("PRAGMA page_size").fetchone()[0] == before
+        assert dict(db.execute("SELECT key,schema_json FROM resource_variants")) == {
+            key: values[int(key) % 2] for key, values in original.items()
+        }
+    # Checkpointing the restored file must not keep growing or change the schema bytes.
+    again, checksum = checkpoint(str(target))
+    second = tmp_path / "second" / "recovered.sqlite3"
+    restore(again.read_bytes(), checksum, str(second))
+    with sqlite3.connect(second) as db:
+        assert (
+            dict(db.execute("SELECT key,schema_json FROM resource_variants")) == saved
+        )
+
+
+def test_corrupt_compressed_schema_does_not_produce_a_checkpoint(operational):
+    import zlib
+    from mcp_open_data_hk.catalogue_store import CatalogueStore
+
+    CatalogueStore(operational)
+    with operational.connect() as db:
+        db.execute(
+            "INSERT INTO resource_variants(key,schema_json) VALUES ('bad',?)",
+            (b"corrupt",),
+        )
+    with pytest.raises(zlib.error):
+        checkpoint(operational.path)
+    assert not list(Path(operational.path).parent.glob("checkpoint-*"))

@@ -8,7 +8,7 @@ import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,po
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
 import {deliverScheduled, recordDeliveryFailure, type DeliveryFailure, canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
-import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_REVIEW_POLICY, enqueueScheduled, startScheduled, checkLease, commitMaintenance, scheduledStatus} from './maintenance';
+import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_PACKING, EXPECTED_REVIEW_POLICY, enqueueScheduled, startScheduled, checkLease, commitMaintenance, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
 import {saveOverview, serveOverview} from './overview';
@@ -357,7 +357,7 @@ export class McpContainer extends Container<Env> {
   }
 
   async operationDiagnostics() {
-    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-2', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
+    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-2', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, checkpointPacking: EXPECTED_PACKING, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
       maintenanceProgress: await this.ctx.storage.get('maintenanceProgress') || null,
       interruptedMaintenance: await this.ctx.storage.get('interruptedMaintenance') || [],

@@ -762,3 +762,26 @@ subsecond p95 requirement are unchanged.
 For each immutable host release verify the contents against the source commit
 and write that commit to the release root's .release-commit file before
 activating the symlink. Never retrofit a commit into an old dump receipt.
+
+### Gateway checkpoint packing
+
+The gateway uses `fixed-schema-v1` for the private SQLite backup copy.
+The existing schema BLOBs remain independent zlib streams. Fixed Huffman
+codes let the outer gzip archive compress repeated field descriptions across
+otherwise distinct rows. Existing fixed single-block streams are validated
+and reused. Expanded inventory text, record caches, captures, review history
+and all accepted versions keep their previous contracts.
+
+For large metadata databases the private copy switches to rollback journal
+mode before vacuuming with 16 KiB pages. This reduces wasted space between
+metadata records. The live source is never repaged or vacuumed by this step.
+Restored databases use WAL on service initialization. The archive format
+and all three byte ceilings are unchanged. Older readers can restore the new
+files. Rollback must still compare both stored pointers and the accepted SHA.
+
+For a rollout require the same checkpointPacking value in controller
+diagnostics and Python health. Verify the next ordinary committed snapshot
+against the manifest, measure its compressed and restored sizes, check
+capture hashes and database integrity, and confirm the accepted packs.
+Compare sizes on the same input when evaluating a change. Different
+maintenance ticks can contain different resource caches and captures.
