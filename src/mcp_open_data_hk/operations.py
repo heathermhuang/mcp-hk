@@ -25,6 +25,8 @@ MAX_BACKUP = 150_000_000
 MAX_DATABASE = 500_000_000
 MAX_RESTORE = 750_000_000
 FAST_COMPRESSION_TARGET = 120_000_000
+LARGE_DATABASE = 350_000_000
+CHECKPOINT_PACKING = "fixed-schema-v1"
 refresh_lock = asyncio.Lock()
 checkpoint_lock = threading.Lock()
 
@@ -32,6 +34,21 @@ checkpoint_lock = threading.Lock()
 def authorized(value: str | None):
     token = os.environ.get("MCP_HK_OPS_TOKEN", "")
     return bool(token) and hmac.compare_digest(value or "", "Bearer " + token)
+
+
+def _schema_blob(payload):
+    """Keep standard zlib blobs while sharing more repeated bytes across rows."""
+    if isinstance(payload, bytes):
+        raw = zlib.decompress(payload)
+        raw.decode("utf-8")  # Preserve validation even for already packed rows.
+        # Ordinary zlib header, no dictionary, one final fixed Huffman block
+        # (BFINAL=1, BTYPE=01). Avoid recompressing these on every backup.
+        if (payload[1] & 0x20) == 0 and (payload[2] & 0x07) == 0x03:
+            return payload
+    else:
+        raw = payload.encode("utf-8")
+    encoder = zlib.compressobj(level=6, strategy=zlib.Z_FIXED)
+    return encoder.compress(raw) + encoder.flush()
 
 
 def checkpoint(database: str, compresslevel=6) -> tuple[Path, str]:
@@ -76,21 +93,25 @@ def checkpoint(database: str, compresslevel=6) -> tuple[Path, str]:
                         cursor = rows[-1][0]
                         metadata_present = True
                         for rowid, payload in rows:
-                            if isinstance(payload, bytes):
-                                # Preserve the prior corruption/UTF-8 rejection.
-                                decoded = zlib.decompress(payload).decode("utf-8")
-                                if not compressed:
-                                    destination.execute(
-                                        f"UPDATE {table} SET {column}=? WHERE rowid=?",
-                                        (decoded, rowid),
-                                    )
-                            elif compressed:
+                            if compressed:
+                                encoded = _schema_blob(payload)
+                            elif isinstance(payload, bytes):
+                                encoded = zlib.decompress(payload).decode("utf-8")
+                            else:
+                                continue
+                            if encoded != payload:
                                 destination.execute(
                                     f"UPDATE {table} SET {column}=? WHERE rowid=?",
-                                    (zlib.compress(payload.encode("utf-8")), rowid),
+                                    (encoded, rowid),
                                 )
                 if metadata_present:
                     destination.commit()
+                    # Limit page fragmentation for the large metadata tables.
+                    # Page size changes require rollback journal mode. Apply
+                    # only to the private copy, never the live WAL database.
+                    if raw.stat().st_size >= LARGE_DATABASE:
+                        destination.execute("PRAGMA journal_mode=DELETE")
+                        destination.execute("PRAGMA page_size=16384")
                     destination.execute("VACUUM")
                 if destination.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise ValueError("Checkpoint integrity check failed")
@@ -113,7 +134,7 @@ def checkpoint(database: str, compresslevel=6) -> tuple[Path, str]:
 
             # Large production backups already exceed the fast-path target.
             # Avoid a full redundant tar pass on every scheduled review.
-            if compresslevel == 1 and raw.stat().st_size >= 350_000_000:
+            if compresslevel == 1 and raw.stat().st_size >= LARGE_DATABASE:
                 compresslevel = 6
             pack(compresslevel)
             if compresslevel == 1 and packed.stat().st_size > min(

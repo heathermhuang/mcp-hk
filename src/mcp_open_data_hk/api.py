@@ -215,6 +215,7 @@ def create_app(service=None):
     @app.get("/healthz")
     def health():
         from .quality import REVISION
+        from .operations import CHECKPOINT_PACKING
         from .capabilities import REVISION as CAPABILITY_REVISION
         from .spatial_profiles import manifest_fingerprint
         from .resource_protocols import HKMA_PAGING_CONTRACT
@@ -225,6 +226,7 @@ def create_app(service=None):
             "pointBindings": manifest_fingerprint(),
             "hkmaPaginationContract": HKMA_PAGING_CONTRACT,
             "sourceReviewPolicy": REVISION,
+            "checkpointPacking": CHECKPOINT_PACKING,
             "resourceLookup": "shared-id-1",
             "racingPipeline": "results-r2-v1",
             "racingQueuePolicy": "retained-fixtures-2",

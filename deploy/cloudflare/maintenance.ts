@@ -1,6 +1,8 @@
 export const EXPECTED_REVIEW_POLICY = 'source-review-15';
+export const EXPECTED_PACKING = 'fixed-schema-v1';
 export function maintenanceRuntimeReady(value: unknown): boolean {
-  return value !== null && typeof value === 'object' && 'sourceReviewPolicy' in value && value.sourceReviewPolicy === EXPECTED_REVIEW_POLICY;
+  return value !== null && typeof value === 'object' && 'sourceReviewPolicy' in value && value.sourceReviewPolicy === EXPECTED_REVIEW_POLICY &&
+    'checkpointPacking' in value && value.checkpointPacking===EXPECTED_PACKING;
 }
 
 type ScheduledJob = {pack: string; scheduledAt: number; state: 'pending' | 'running' | 'unknown' | 'success' | 'failed'};
