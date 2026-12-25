@@ -141,7 +141,7 @@ class OfficialReader:
         with self.request() as conn:
             release = self.version(conn, state["version"] if state else version)
             if name is not None:
-                query = prefix_rows()
+                query = prefix_rows(numeric=key[0].isdigit())
                 query_params = (
                     release["version"],
                     *params,

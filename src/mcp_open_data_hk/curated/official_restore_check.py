@@ -57,7 +57,7 @@ def verify(dsn, expected, upload):
             key = search_key(["10", "香港", "CHINA", "香港", "10"][i % 5])
             start = time.monotonic()
             rows = conn.execute(
-                prefix_rows(EFFECTIVE_MEMBERS),
+                prefix_rows(EFFECTIVE_MEMBERS, numeric=key[0].isdigit()),
                 (
                     key,
                     prefix_end(key),
@@ -90,7 +90,7 @@ def verify(dsn, expected, upload):
                 samples.append((time.monotonic() - start) * 1000)
                 start = time.monotonic()
                 conn.execute(
-                    prefix_rows(EFFECTIVE_MEMBERS),
+                    prefix_rows(EFFECTIVE_MEMBERS, numeric=key[0].isdigit()),
                     (
                         key,
                         prefix_end(key),

@@ -747,3 +747,18 @@ one transaction, with a deadline check before commit. Rejection before
 dispatch leaves the queue turn and both budgets untouched. The job reports
 a deferral separately. Once admitted, interruptions and failed reads retain
 their charges. Never rewrite historical receipts to account for this change.
+
+### Sparse numeric company prefixes
+
+If an isolated company restore fails its read deadline, keep the dump, owning
+clone and original receipt. Compare the effective membership plan for the
+numeric, English and Chinese fixture prefixes on the clone. The prefix reader
+tests capture membership without multiplying historical rows. For a numeric
+prefix the name restriction stays inside a subquery with OFFSET 0 so a small
+page limit does not favor a long entity index scan. Both the public reader
+and the restore verifier select this path. The 2-second query timeout and
+subsecond p95 requirement are unchanged.
+
+For each immutable host release verify the contents against the source commit
+and write that commit to the release root's .release-commit file before
+activating the symlink. Never retrofit a commit into an old dump receipt.

@@ -1477,7 +1477,7 @@ def test_official_prefix_limits_after_membership_and_preserves_literal_aliases(m
     from psycopg.rows import dict_row
     from mcp_open_data_hk.curated.official_ingest import save_capture, promote
     from mcp_open_data_hk.curated.official_read import OfficialReader
-    from mcp_open_data_hk.curated.official_queries import prefix_rows
+    from mcp_open_data_hk.curated.official_queries import EFFECTIVE_MEMBERS, prefix_rows
     from mcp_open_data_hk.curated.read import prefix_end
 
     _, _, reader, role, owner = model
@@ -1496,7 +1496,10 @@ def test_official_prefix_limits_after_membership_and_preserves_literal_aliases(m
 
     # Earlier lexical identities exist in storage but are outside this publication.
     hidden = [record(i, "China Hidden", "香港未發佈") for i in range(1, 31)]
+    hidden.append(record(31, "10 Hidden", "別的名稱"))
     visible = [
+        record(54, "10 Alpha", "別的名稱"),
+        record(55, "Unrelated", "10 Beta"),
         record(50, "China Old", "香港甲", "2026-01-01"),
         record(50, "Unrelated Current", "香港甲新"),
         record(51, "China Second", "香港乙"),
@@ -1543,12 +1546,54 @@ def test_official_prefix_limits_after_membership_and_preserves_literal_aliases(m
             node.get("CTE Name") == "matches" and node.get("Actual Rows", 0) > 2
             for node in nodes(plan)
         ), "A page must not materialize the entire matching identity cohort"
+        # Repeated membership scans in a sparse numeric prefix query can
+        # exceed the restore deadline long before a page fills.
+        conn.execute(
+            "INSERT INTO curated.official_staged(source_key,capture_id,group_key) SELECT 'alias-'||i,%s,'synthetic' FROM generate_series(1,7500) i",
+            (accepted,),
+        )
+        numeric_plan = conn.execute(
+            "EXPLAIN (ANALYZE, FORMAT JSON) "
+            + prefix_rows(EFFECTIVE_MEMBERS, numeric=True),
+            ("10", "11", "10", "11", "", 21, "10", "11", "10", "11"),
+        ).fetchone()["QUERY PLAN"][0]["Plan"]
+        assert not any(
+            node.get("CTE Name") == "members" and node["Actual Loops"] > 1
+            for node in nodes(numeric_plan)
+        )
+        selected = conn.execute(
+            prefix_rows(EFFECTIVE_MEMBERS),
+            (
+                "china",
+                "chinb",
+                "china",
+                "chinb",
+                "",
+                2,
+                "china",
+                "chinb",
+                "china",
+                "chinb",
+            ),
+        ).fetchall()
+        assert [row["entity_id"] for row in selected] == [
+            "cr:local:00000050",
+            "cr:local:00000051",
+        ]
         conn.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA curated TO {}").format(
                 sql.Identifier(role)
             )
         )
     official = OfficialReader(reader)
+    numeric = official.search(name="１０", limit=1)
+    assert numeric["data"][0]["name1"] == "10 Alpha"
+    assert (
+        official.search(name="10", limit=1, cursor=numeric["nextCursor"])["data"][0][
+            "chinese_name"
+        ]
+        == "10 Beta"
+    )
     first = official.search(name="香港", limit=1, groupBy="organisation")
     assert first["version"] == version
     assert first["data"][0]["entity_id"] == "cr:local:00000050"
