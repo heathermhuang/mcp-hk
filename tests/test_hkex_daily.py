@@ -1,5 +1,9 @@
-import pytest
+import asyncio
 from datetime import date
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 from hkex_daily_support import DAY, menu, report
 from mcp_open_data_hk.curated.hkex_daily.parser import (
@@ -8,7 +12,7 @@ from mcp_open_data_hk.curated.hkex_daily.parser import (
     Document,
     MAX_BODY,
 )
-from mcp_open_data_hk.hkex_daily import DailyQuery
+from mcp_open_data_hk.hkex_daily import DailyQuery, DailySummaries, SOURCE
 
 
 @pytest.mark.parametrize("category", [1, 2, 3, 4])
@@ -155,3 +159,87 @@ def test_wrapped_debenture_amount_cannot_absorb_other_text():
     assert value["rows"][0]["debenture_balances_as_disclosed"]["before"] == "1,234.50"
     with pytest.raises(ValueError, match="^SUMMARY_UNTYPED_BALANCE_OTHER$"):
         parse_report(scalar_report(after="unknown private text"), DAY, 4)
+
+
+def _summary_backend(coverage, query_coverage=None):
+    payload = {
+        "source": SOURCE,
+        "state": "available",
+        "version": "hkex-daily-" + "a" * 32,
+        "coverage": coverage,
+        "queryCoverage": query_coverage,
+        "data": [],
+    }
+    return DailySummaries(
+        SimpleNamespace(
+            configured=True,
+            slots=asyncio.Semaphore(1),
+            fetch=AsyncMock(return_value=payload),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_public_status_distinguishes_closures_and_preserves_observed_reports(
+    monkeypatch,
+):
+    monkeypatch.setenv("MCP_HK_HKEX_DAILY_ENABLED", "true")
+    paths = [
+        "/di/summary/DSM20261018C1.htm",
+        "/di/summary/DSM20261019C4.htm",
+        "/di/summary/DSM20261020C4.htm",
+        "/di/summary/DSM20261224C4.htm",
+        "/di/summary/DSM20261226C4.htm",
+        "/di/summary/DSM20270208C2.htm",
+        "/di/summary/DSM20280103C2.htm",
+    ]
+    observed = [{"day": "2026-12-26", "category": 1}]
+    raw = {"unavailableRecheckDates": paths, "reports": observed}
+    result = await _summary_backend(raw).query("status")
+
+    assert result["coverage"]["noReportScheduledDates"] == [
+        "2026-10-18",
+        "2026-10-19",
+        "2027-02-08",
+    ]
+    assert result["coverage"]["unavailableRecheckDates"] == [
+        paths[2],
+        paths[3],
+        paths[4],
+        paths[6],
+    ]
+    assert result["coverage"]["reports"] == observed
+    assert len(raw["unavailableRecheckDates"]) == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_trading_gap", [False, True])
+async def test_public_query_warns_only_about_unobserved_scheduled_reports(
+    monkeypatch, include_trading_gap
+):
+    monkeypatch.setenv("MCP_HK_HKEX_DAILY_ENABLED", "true")
+    trading_gap = {"summaryDate": "2026-10-20", "category": 4}
+    unobserved = [
+        {"summaryDate": day, "category": category}
+        for day in ("2026-10-18", "2026-10-19")
+        for category in (1, 2, 3, 4)
+    ]
+    if include_trading_gap:
+        unobserved.append(trading_gap)
+    coverage = {
+        "start": "2026-10-18",
+        "endExclusive": "2026-10-21" if include_trading_gap else "2026-10-20",
+        "completeRequestedReports": False,
+        "unobservedReports": unobserved,
+    }
+    result = await _summary_backend({"reports": []}, coverage).query("disclosures")
+    actual = result["meta"]["queryCoverage"]
+    assert result["data"]["items"] == []
+    assert actual["noReportScheduledDates"] == ["2026-10-18", "2026-10-19"]
+    assert actual["unobservedReports"] == ([trading_gap] if include_trading_gap else [])
+    assert actual["completeRequestedReports"] is not include_trading_gap
+    gap_warning = any(
+        w["code"] == "UNOBSERVED_REPORT_DATES" for w in result["warnings"]
+    )
+    assert gap_warning is include_trading_gap
+    assert coverage["unobservedReports"] == unobserved
