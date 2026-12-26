@@ -79,14 +79,72 @@ def source_tls_context(host):
     return ssl.create_default_context()
 
 
+def issuer_hint(sock):
+    """Closed diagnostic only. Never use unverified fields as trust inputs."""
+    try:
+        # CPython 3.10–3.12 has no public chain accessor. Missing data or
+        # runtime changes must not replace the original verification error.
+        chain = sock._sslobj.get_unverified_chain()
+        if not chain:
+            return "unavailable"
+        issuer = dict(
+            field for group in chain[-1].get_info()["issuer"] for field in group
+        )
+        name = issuer.get("commonName", "")
+        label = "other"
+        for family in (
+            "DigiCert",
+            "GlobalSign",
+            "Sectigo",
+            "Entrust",
+            "Go Daddy",
+            "Hongkong Post",
+            "Amazon",
+            "GeoTrust",
+            "Thawte",
+            "SSL.com",
+            "Google Trust Services",
+            "USERTrust",
+        ):
+            if name.startswith(family + " "):
+                label = family.lower().replace(" ", "_")
+                break
+        label = {
+            "DigiCert TLS RSA SHA256 2020 CA1": "digicert_rsa_2020",
+            "DigiCert Global G2 TLS RSA SHA256 2020 CA1": "digicert_g2_rsa_2020",
+            "GeoTrust TLS RSA CA G1": "geotrust_rsa_g1",
+            "Sectigo Public Server Authentication CA OV R36": "sectigo_ov_r36",
+            "Sectigo RSA Organization Validation Secure Server CA": "sectigo_ov_rsa",
+            "GlobalSign RSA OV SSL CA 2018": "globalsign_rsa_ov_2018",
+            "Go Daddy Secure Certificate Authority - G2": "godaddy_g2",
+        }.get(name, label)
+        for n in range(1, 40):
+            if name == f"Hongkong Post e-Cert SSL CA 3 - {n}":
+                label = f"hkpost_ssl_3_{n}"
+                break
+        return ("single_" if len(chain) == 1 else "multiple_") + label
+    except Exception:
+        return "unavailable"
+
+
 class PinnedHTTPS(PinnedHTTP):
     default_port = 443
 
     def connect(self):
         super().connect()
-        self.sock = source_tls_context(self.host).wrap_socket(
-            self.sock, server_hostname=self.host
+        context = source_tls_context(self.host)
+        if self.host != "app.legco.gov.hk":
+            self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
+            return
+        self.sock = context.wrap_socket(
+            self.sock, server_hostname=self.host, do_handshake_on_connect=False
         )
+        try:
+            self.sock.do_handshake()
+        except ssl.SSLCertVerificationError as exc:
+            if getattr(exc, "verify_code", None) in (2, 20, 21):
+                exc.issuer_hint = issuer_hint(self.sock)
+            raise
 
 
 def fetch_sync(
@@ -256,6 +314,7 @@ def source_failure(exc):
         "connection" if isinstance(exc, ConnectionError) else category
     )
     if isinstance(exc, ssl.SSLCertVerificationError):
+        failure.issuer_hint = getattr(exc, "issuer_hint", None)
         failure.certificate_reason = {
             2: "issuer",
             9: "not_yet_valid",

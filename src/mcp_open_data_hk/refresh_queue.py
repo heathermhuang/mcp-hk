@@ -241,6 +241,7 @@ class RefreshQueue:
         outcomes = Counter()
         transport_failures = Counter()
         legco_outcomes = Counter()
+        issuer_hints = Counter()
 
         async def inspect(row):
             nonlocal attempted, failures, deferred, budget_exhausted
@@ -295,6 +296,9 @@ class RefreshQueue:
                 ):
                     transport_failures[category] += 1
                     if category == "tls_certificate":
+                        hint = getattr(exc, "issuer_hint", None)
+                        if row["host"] == "app.legco.gov.hk" and hint:
+                            issuer_hints[hint] += 1
                         reason = getattr(exc, "certificate_reason", "other")
                         certificate_reason = (
                             reason
@@ -389,6 +393,7 @@ class RefreshQueue:
             receipt["lastLegcoReview"] = {
                 "at": time.time(),
                 "outcomes": dict(legco_outcomes),
+                "issuerHints": dict(issuer_hints),
             }
         await asyncio.to_thread(self.record_receipt, receipt)
         return receipt
