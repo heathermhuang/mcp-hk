@@ -9,6 +9,7 @@ import re
 import sqlite3
 import tarfile
 import tempfile
+import time
 import threading
 import urllib.request
 import zlib
@@ -253,6 +254,34 @@ def bootstrap():
 
 
 def register_operations(app, service):
+    # One in-memory acknowledgement per backend instance. A replacement must
+    # not checkpoint the old restored state on behalf of a completed review.
+    pending_review = None
+    ticket_header = "X-Mcp-Review-Ticket"
+
+    def failed_phase(exc, progress):
+        # Operator-only, closed categories. Never reflect an exception,
+        # source response, file path, URL or request argument.
+        kind = "internal"
+        if isinstance(exc, sqlite3.Error):
+            kind = "sqlite"
+        elif isinstance(exc, OSError):
+            kind = "io"
+        elif isinstance(exc, ValueError):
+            kind = (
+                "limit"
+                if str(exc)
+                in {
+                    "Checkpoint exceeds storage transfer limit",
+                    "Checkpoint exceeds restored database size limit",
+                }
+                else "validation"
+            )
+        return Response(
+            status_code=500,
+            headers={"X-Mcp-Maintenance-Failure": progress["stage"] + "/" + kind},
+        )
+
     async def send_checkpoint(compresslevel=6, progress=None):
         if progress is not None:
             progress["stage"] = "prune"
@@ -275,9 +304,27 @@ def register_operations(app, service):
 
     @app.post("/__ops/backup", include_in_schema=False)
     async def backup(request: Request):
+        nonlocal pending_review
         if not authorized(request.headers.get("authorization")):
             raise DomainError("NOT_FOUND", "Not found", 404)
-        return await send_checkpoint()
+        ticket = request.headers.get(ticket_header)
+        if ticket is None:
+            return await send_checkpoint()
+        async with refresh_lock:
+            if (
+                not pending_review
+                or ticket != pending_review[0]
+                or time.monotonic() >= pending_review[1]
+            ):
+                return Response(status_code=409)
+            pending_review = None
+            progress = {"stage": "prune"}
+            try:
+                return await send_checkpoint(compresslevel=1, progress=progress)
+            except DomainError:
+                raise
+            except Exception as exc:
+                return failed_phase(exc, progress)
 
     @app.post("/__ops/racing", include_in_schema=False)
     async def racing_operator(request: Request):
@@ -340,6 +387,12 @@ def register_operations(app, service):
                     await asyncio.to_thread(
                         service.racing.store.calendar, body["year"], body["month"]
                     )
+                elif body.get("action") == "isolate_timeout":
+                    await asyncio.to_thread(
+                        service.racing.store.isolate_timeout,
+                        body["attempt"],
+                        body["meetingDay"],
+                    )
                 elif body.get("action") == "isolate_incomplete_meeting":
                     await asyncio.to_thread(
                         service.racing.store.isolate_incomplete_meeting,
@@ -401,6 +454,7 @@ def register_operations(app, service):
 
     @app.post("/__ops/refresh", include_in_schema=False)
     async def refresh_data(request: Request, pack: str):
+        nonlocal pending_review
         if not authorized(request.headers.get("authorization")):
             raise DomainError("NOT_FOUND", "Not found", 404)
         if pack not in {
@@ -417,7 +471,13 @@ def register_operations(app, service):
             raise DomainError("REFRESH_IN_PROGRESS", "Another refresh is running", 409)
         from .ingest import refresh
 
+        ticket = request.headers.get(ticket_header)
+        if ticket is not None and (
+            pack != "resources" or not re.fullmatch("[a-f0-9]{32}", ticket)
+        ):
+            return Response(status_code=400)
         async with refresh_lock:
+            pending_review = None
             if pack == "racing":
                 await asyncio.to_thread(service.racing.advance, 40)
                 return await send_checkpoint(compresslevel=1)
@@ -443,33 +503,16 @@ def register_operations(app, service):
                         RECOVERY_BATCH_SIZE if recovery else BATCH_SIZE,
                         max_seconds=RECOVERY_SECONDS if recovery else RUN_SECONDS,
                     )
+                    if ticket is not None:
+                        pending_review = (ticket, time.monotonic() + 900)
+                        return Response(
+                            status_code=204, headers={"Cache-Control": "no-store"}
+                        )
                     return await send_checkpoint(compresslevel=1, progress=progress)
                 except DomainError:
                     raise
                 except Exception as exc:
-                    # Operator-only, closed categories. Never reflect an exception,
-                    # source response, file path, URL or request argument.
-                    kind = "internal"
-                    if isinstance(exc, sqlite3.Error):
-                        kind = "sqlite"
-                    elif isinstance(exc, OSError):
-                        kind = "io"
-                    elif isinstance(exc, ValueError):
-                        kind = (
-                            "limit"
-                            if str(exc)
-                            in {
-                                "Checkpoint exceeds storage transfer limit",
-                                "Checkpoint exceeds restored database size limit",
-                            }
-                            else "validation"
-                        )
-                    return Response(
-                        status_code=500,
-                        headers={
-                            "X-Mcp-Maintenance-Failure": progress["stage"] + "/" + kind
-                        },
-                    )
+                    return failed_phase(exc, progress)
             for name in (["population", "restaurants"] if pack == "all" else [pack]):
                 await refresh(service.store, name)
             return await send_checkpoint()

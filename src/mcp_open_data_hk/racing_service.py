@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from .contracts import DomainError
 from .curated.racing.prototype import PrototypeReader
 from .curated.racing.policy import RacingRejected, canonical
-from .racing_store import RacingStore
+from .racing_store import RacingStore, HELD_DAY
 
 ingestion_context = ContextVar("racing_ingestion", default=None)
 
@@ -101,6 +101,16 @@ class RacingReader(PrototypeReader):
             held = db.execute(
                 "SELECT state,error FROM racing_attempts WHERE state IN ('reserved','unknown','held') ORDER BY id DESC LIMIT 1"
             ).fetchone()
+            timeout = self.store.isolated_timeout(db)
+            if (
+                timeout
+                and held
+                and not db.execute(
+                    "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','unknown','held') AND id<>?",
+                    (timeout["id"],),
+                ).fetchone()
+            ):
+                held = None
             held_meetings = [
                 dict(r)
                 for r in db.execute(
@@ -128,6 +138,19 @@ class RacingReader(PrototypeReader):
                 "queue": queue,
                 "incompleteMeetings": held_meetings,
                 "hold": dict(held) if held else None,
+                "isolatedTimeouts": (
+                    [
+                        {
+                            "day": HELD_DAY,
+                            "venue": "ST",
+                            "state": "unknown",
+                            "error": "ConnectTimeout",
+                            "retryAllowed": False,
+                        }
+                    ]
+                    if timeout
+                    else []
+                ),
                 "durableIngestion": ingestion_status(),
                 "collectionOnRead": False,
                 "scheduled": True,
@@ -322,6 +345,12 @@ class Racing:
             # Only account for fixtures already observed, never attempt a read.
             self.store.queue_retained(datetime.now(timezone.utc).date())
             return blocked
+        with self.store.connect() as db:
+            timeout = self.store.isolated_timeout(db)
+        if timeout:
+            # No profile or calendar reads under this narrow exception.
+            self.store.queue_retained(datetime.now(timezone.utc).date())
+            return self.store.advance(1)
         # Discovery is one independently budgeted step; ingestion resumes next tick.
         try:
             discovered = self.store.discover_due()

@@ -785,3 +785,34 @@ against the manifest, measure its compressed and restored sizes, check
 capture hashes and database integrity, and confirm the accepted packs.
 Compare sizes on the same input when evaluating a change. Different
 maintenance ticks can contain different resource caches and captures.
+
+### Resource maintenance and the November 22 timeout, 26 December 2026
+
+Verify source-review-16 and scoped-timeout-3 on the backend. Scheduled resource
+maintenance separates review from checkpoint creation under the same lease.
+A 204 acknowledges review only. The next phase, checkpoint, requires the
+same process and a single-use ticket. A 409 or interrupted transfer retains
+ownership until expiry. Never replay either leg. Check the manifest, digest
+and isolated restore before reporting success.
+
+The operator-authorized exception applies only to the 2026-11-22 Sha Tin
+race 7 ConnectTimeout at 2026-12-20 15:37:16 UTC. While the resource trigger
+is paused and the controller idle, match the local attempt to its pending
+durable receipt with verify_timeout. Use the private racing operator action
+isolate_timeout with that local attempt and meetingDay 2026-11-22. Check the
+accepted snapshot before resuming scheduled work. If a response is lost,
+inspect both ledgers and the accepted snapshot before taking further action.
+Never resend the source request, settle the unknown or refund its charge.
+
+After isolation, data.isolatedTimeouts in racing status records the
+unverified date and retry prohibition. Only unrelated, queued, past meetings
+can advance, one results request per ordinary resource tick under existing
+limits. No calendar or profile fetch is authorized. A new unresolved request
+still stops collection. Check that the restored queue retains the original
+hold, that only unrelated dates advance and that published coverage counts
+only accepted results.
+
+LegCo reviews on app.legco.gov.hk use the locked CA bundle with certificate
+and hostname verification. Check lastLegcoReview on the resource receipt
+for bounded failure categories on the ordinary rotation. Preserve failures
+and cooldowns. Do not run extra probes or infer validation from an attempt.

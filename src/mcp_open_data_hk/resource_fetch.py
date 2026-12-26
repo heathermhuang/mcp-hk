@@ -69,12 +69,22 @@ class PinnedHTTP(http.client.HTTPConnection):
         raise last or OSError("No source address")
 
 
+def source_tls_context(host):
+    if host == "app.legco.gov.hk":
+        # Use the existing locked HTTPX trust bundle for this exact origin.
+        # Keep the pinned socket and SNI. No retry, proxy or verification bypass.
+        import httpx
+
+        return httpx.create_ssl_context(verify=True, trust_env=False)
+    return ssl.create_default_context()
+
+
 class PinnedHTTPS(PinnedHTTP):
     default_port = 443
 
     def connect(self):
         super().connect()
-        self.sock = ssl.create_default_context().wrap_socket(
+        self.sock = source_tls_context(self.host).wrap_socket(
             self.sock, server_hostname=self.host
         )
 
@@ -245,6 +255,17 @@ def source_failure(exc):
     failure.transport_category = (
         "connection" if isinstance(exc, ConnectionError) else category
     )
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        failure.certificate_reason = {
+            2: "issuer",
+            9: "not_yet_valid",
+            10: "expired",
+            18: "self_signed",
+            19: "self_signed",
+            20: "issuer",
+            21: "incomplete_chain",
+            62: "hostname",
+        }.get(getattr(exc, "verify_code", None), "other")
     return failure
 
 

@@ -215,3 +215,29 @@ test('an interrupted infrequent pack is unknown after expiry, never silently ret
     assert.equal((await scheduledStatus(storage))[0].state,'success');
   }finally{Date.now=original;}
 });
+
+test('split resource review binds the checkpoint to one backend acknowledgement and lease',async()=>{
+ const {scheduledReview}=await import('./maintenance.ts');
+ const calls=[];
+ const response=await scheduledReview(async(path,ticket)=>{
+  calls.push([path,ticket]);return path.includes('refresh')?new Response(null,{status:204}):new Response('backup');
+ },async()=>{calls.push(['checked'])});
+ assert.equal(await response.text(),'backup');
+ assert.deepEqual(calls.map(c=>c[0]),['/__ops/refresh?pack=resources','checked','/__ops/backup']);
+ assert.match(calls[0][1],/^[a-f0-9]{32}$/);
+ assert.equal(calls[0][1],calls[2][1]);
+});
+test('a lost lease, ambiguous response or interrupted leg never repeats source work',async()=>{
+ const {scheduledReview}=await import('./maintenance.ts');
+ for(const fault of ['lease','response','disconnect']){
+  const paths=[];
+  await assert.rejects(scheduledReview(async path=>{
+   paths.push(path);
+   if(fault==='disconnect')throw Error('lost');
+   return new Response(null,{status:fault==='response'?200:204});
+  },async()=>{throw Error('expired')}));
+  assert.deepEqual(paths,['/__ops/refresh?pack=resources']);
+ }
+ const denied=await scheduledReview(async()=>new Response(null,{status:503}),async()=>assert.fail());
+ assert.equal(denied.status,503);
+});
