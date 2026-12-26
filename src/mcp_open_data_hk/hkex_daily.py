@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contracts import DomainError, Envelope
 from .curated.hkex_daily.contracts import NOTICE, RECORD_ID, SOURCE, VERSION
+from .hkex_report_calendar import public_coverage
 
 ATTRIBUTION = "Hong Kong Exchanges and Clearing Limited (HKEX), public Disclosure of Interests daily summaries"
 REUSE_NOTICE = "Source: Hong Kong Exchanges and Clearing Limited (HKEX). These records are factual observations of its public Disclosure of Interests daily summaries. Source copyright and terms remain with HKEX; this package does not assert an HKEX licence or permission grant. Source: https://di.hkex.com.hk/di/summary/NSMSumMenu.htm\nDates: summary date is the report's date, not exact filing/publication time; event dates can precede it. This is summary coverage, not full forms, executed trades or current holdings. The historical Webb archive is a separate source.\n"
@@ -103,7 +104,8 @@ class DailySummaries:
                 "SOURCE_SCHEMA_CHANGED", "Summary source identity differs", 503
             )
         if operation == "status":
-            return payload
+            coverage, _ = public_coverage(payload.get("coverage"))
+            return {**payload, "coverage": coverage}
         if (
             not re.fullmatch(VERSION, payload.get("version", ""))
             or params.get("version")
@@ -147,7 +149,9 @@ class DailySummaries:
             if isinstance(data, list)
             else public_record(data)
         )
-        coverage = payload["coverage"]
+        coverage, query_coverage = public_coverage(
+            payload["coverage"], payload.get("queryCoverage")
+        )
         latest_date = coverage.get("latestSummaryDate")
         status_tool = "hk_hkex_latest_status"
         snapshot_note = "This response reads an accepted snapshot. Check the updater's last source check and any access hold with hk_hkex_latest_status."
@@ -166,7 +170,7 @@ class DailySummaries:
                 "returnedCount": len(data) if isinstance(data, list) else 1,
                 "countScope": "this_page",
                 "coverage": coverage,
-                "queryCoverage": payload.get("queryCoverage"),
+                "queryCoverage": query_coverage,
                 "summaryFreshness": {
                     "latestAcceptedSummaryDate": latest_date,
                     "upstreamCheckedOnRead": False,
@@ -190,13 +194,11 @@ class DailySummaries:
                 {"code": "DAILY_SUMMARY_SNAPSHOT", "message": snapshot_note},
             ],
         ).model_dump(mode="json")
-        if (payload.get("queryCoverage") or {}).get(
-            "completeRequestedReports"
-        ) is False:
+        if (query_coverage or {}).get("completeRequestedReports") is False:
             result["warnings"].append(
                 {
                     "code": "UNOBSERVED_REPORT_DATES",
-                    "message": "Some requested calendar dates/categories have no validated report in this version; an empty result is not proof of zero filings.",
+                    "message": "Some requested report dates or categories have no validated report in this version; an empty result is not proof of zero filings.",
                 }
             )
         if len(json.dumps(result, ensure_ascii=False).encode()) > 2 * 1024**2:
@@ -235,7 +237,7 @@ def register_http(app, service):
 def register_mcp(server, current):
     @server.tool(annotations={"readOnlyHint": True, "destructiveHint": False})
     async def hk_hkex_latest_status() -> dict:
-        """Read current HKEX daily-summary publication date, last source check, scheduled updater and holds. This starts no collection; source summary date is not event date or exact filing time. Webb archive is separate."""
+        """Read current HKEX daily-summary publication date, coverage gaps, dates with no report scheduled, and updater status. This starts no collection; source summary date is not event date or exact filing time. Webb archive is separate."""
         return await current().hkex_daily.query("status")
 
     if not current().hkex_daily.configured:
@@ -250,7 +252,7 @@ def register_mcp(server, current):
         cursor: str | None = None,
         version: str | None = None,
     ) -> dict:
-        """Read latest accepted HKEX daily-summary rows, optionally by stock code or summary-date interval (1–31 days, end exclusive). Defaults to seven days ending at the latest accepted summary. Check hk_hkex_latest_status for updater freshness and holds. Pin version for pagination. Includes shareholder/director categories; this is summary facts, not full forms or current holdings."""
+        """Read latest accepted HKEX daily-summary rows, optionally by stock code or summary-date interval (1–31 days, end exclusive). Defaults to seven days ending at the latest accepted summary. Check hk_hkex_latest_status for updater freshness and holds. Pin version for pagination. Dates with no report scheduled are separate from unobserved reports. Includes shareholder/director categories; this is summary facts, not full forms or current holdings."""
         query = DailyQuery(
             stockCode=stockCode,
             start=start,
