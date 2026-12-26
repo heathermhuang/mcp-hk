@@ -22,6 +22,20 @@ from .curated.racing.public_results import result_url
 from .racing_calendar import source_url, CalendarCollector
 
 
+# One operator-approved exception for unrelated results only. Neither
+# ledger's original unknown receipt or charge is ever rewritten.
+HELD_DAY = "2026-11-22"
+HELD_AT = 1797781036  # 2026-12-20 15:37:16 UTC
+TIMEOUT_KEY = "meeting-timeout:" + HELD_DAY
+
+
+def result_day(url):
+    query = {
+        k.lower(): v[0] for k, v in parse_qs(urlsplit(result_url(url)).query).items()
+    }
+    return date.fromisoformat(query["racedate"].replace("/", "-")).isoformat()
+
+
 def dividend_parser_hash():
     from .curated.racing import dividends, public_results
 
@@ -186,7 +200,111 @@ class RacingStore(ResultsStore):
         ) as response:
             return json.loads(response.read(20000))
 
+    @staticmethod
+    def timeout_receipt(db):
+        row = db.execute(
+            """SELECT a.id,a.url,r.remote_id FROM racing_attempts a
+               JOIN racing_remote_requests r ON r.local_id=a.id
+               JOIN racing_queue q ON q.day=? AND q.venue='ST'
+               WHERE a.state='unknown' AND a.bytes=? AND a.error='ConnectTimeout'
+                 AND a.at>=? AND a.at<? AND q.state='held'
+                 AND q.error='DEVELOPMENT_REQUEST_UNKNOWN'""",
+            (HELD_DAY, MAX_PAGE, HELD_AT, HELD_AT + 1),
+        ).fetchall()
+        if len(row) != 1:
+            return None
+        item = row[0]
+        parts = urlsplit(result_url(item["url"]))
+        query = {k.lower(): v[0] for k, v in parse_qs(parts.query).items()}
+        if parts.path != "/en-us/local/information/localresults" or query != {
+            "racedate": "2026/11/22",
+            "racecourse": "ST",
+            "raceno": "7",
+        }:
+            return None
+        return item
+
+    def isolated_timeout(self, db):
+        flag = db.execute(
+            "SELECT value FROM racing_control WHERE key=?", (TIMEOUT_KEY,)
+        ).fetchone()
+        if not flag:
+            return None
+        row = self.timeout_receipt(db)
+        if not row or flag[0] != row["remote_id"]:
+            raise RacingRejected("RACING_TIMEOUT_EVIDENCE_CHANGED")
+        return row
+
+    def isolate_timeout(self, attempt, day):
+        if day != HELD_DAY or type(attempt) is not int:
+            raise RacingRejected("RACING_TIMEOUT_NOT_APPROVED")
+        with self.collector_lock(), self.connect() as db:
+            row = self.timeout_receipt(db)
+            if (
+                not row
+                or row["id"] != attempt
+                or db.execute(
+                    "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') AND id<>?",
+                    (attempt,),
+                ).fetchone()
+            ):
+                raise RacingRejected("RACING_TIMEOUT_MISMATCH")
+            prior = self.isolated_timeout(db)
+            response = self.admission(
+                {"action": "isolate_timeout", "id": row["remote_id"], "meetingDay": day}
+            )
+            if response != {"isolated": True}:
+                raise RacingRejected("RACING_TIMEOUT_NOT_CONFIRMED")
+            if prior:
+                return
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                self.timeout_receipt(db) != row
+                or db.execute(
+                    "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') AND id<>?",
+                    (attempt,),
+                ).fetchone()
+            ):
+                raise RacingRejected("RACING_TIMEOUT_EVIDENCE_CHANGED")
+            db.execute(
+                "INSERT INTO racing_control VALUES(?,?)",
+                (TIMEOUT_KEY, row["remote_id"]),
+            )
+            db.execute(
+                """UPDATE racing_queue SET state='partial',error=NULL
+                         WHERE day<>? AND state='held' AND error='DEVELOPMENT_SOURCE_HELD'""",
+                (day,),
+            )
+
+    def check_source_hold(self, db, url):
+        row = self.isolated_timeout(db)
+        if not row:
+            return super().check_source_hold(db, url)
+        # result_day also rejects calendar, profile and unrelated source routes.
+        day = result_day(url)
+        args = {k.lower(): v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        if (
+            day == HELD_DAY
+            or day >= datetime.now(timezone.utc).date().isoformat()
+            or not db.execute(
+                "SELECT 1 FROM racing_queue WHERE day=? AND venue=? AND state IN ('pending','partial','refresh')",
+                (day, args.get("racecourse")),
+            ).fetchone()
+            or db.execute(
+                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') AND id<>?",
+                (row["id"],),
+            ).fetchone()
+        ):
+            raise RacingRejected("DEVELOPMENT_SOURCE_HELD")
+
     def reserve(self, url):
+        with self.connect() as db:
+            row = self.isolated_timeout(db)
+            scope = (
+                {"isolationId": row["remote_id"], "meetingDay": result_day(url)}
+                if row
+                else {}
+            )
         local = super().reserve(url)
         if os.environ.get("MCP_HK_EDGE_MODE") != "true":
             return local
@@ -196,7 +314,7 @@ class RacingStore(ResultsStore):
                 "INSERT INTO racing_remote_requests VALUES(?,?)", (local, remote)
             )
         try:
-            result = self.admission({"action": "reserve", "id": remote})
+            result = self.admission({"action": "reserve", "id": remote, **scope})
         except (OSError, ValueError) as exc:
             super().settled(
                 local, "unknown", MAX_PAGE, "RACING_ADMISSION_NOT_CONFIRMED"
@@ -364,8 +482,13 @@ class RacingStore(ResultsStore):
         with self.connect() as db:
             # A shared stop is not a failure of the next queued meeting.
             # Leave every job intact until the owning attempt is reconciled.
+            try:
+                isolation = self.isolated_timeout(db)
+            except RacingRejected:
+                return {"state": "held", "code": "RACING_TIMEOUT_EVIDENCE_CHANGED"}
             if db.execute(
-                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','unknown','held') LIMIT 1"
+                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','unknown','held') AND id<>? LIMIT 1",
+                (isolation["id"] if isolation else -1,),
             ).fetchone():
                 return {"state": "held", "code": "RACING_SOURCE_HELD"}
             values = dict(
@@ -385,6 +508,10 @@ class RacingStore(ResultsStore):
 
     def publish(self, payload):
         payload = dict(validate_snapshot(payload))
+        if payload["meeting"]["date"] == HELD_DAY:
+            with self.connect() as db:
+                if self.timeout_receipt(db):
+                    raise RacingRejected("RACING_TIMEOUT_NOT_APPROVED")
         payload.pop("version", None)
         payload.pop("sourceLicence", None)
         payload.pop("publicRedistributionEnabled", None)
@@ -600,6 +727,8 @@ class RacingStore(ResultsStore):
             db.execute("BEGIN IMMEDIATE")
             for m in meetings:
                 meeting(m["date"], m["venue"])
+                if refresh and m["date"] == HELD_DAY and self.timeout_receipt(db):
+                    raise RacingRejected("RACING_MEETING_ON_HOLD")
                 if date.fromisoformat(m["date"]) > datetime.now(timezone.utc).date():
                     raise RacingRejected("COMPLETED_PAST_MEETING_REQUIRED")
                 accepted = db.execute(

@@ -240,6 +240,7 @@ class RefreshQueue:
         errors = []
         outcomes = Counter()
         transport_failures = Counter()
+        legco_outcomes = Counter()
 
         async def inspect(row):
             nonlocal attempted, failures, deferred, budget_exhausted
@@ -257,6 +258,7 @@ class RefreshQueue:
                 return
             attempted += 1
             error = None
+            certificate_reason = None
             token = SOURCE_REVIEW.set(True)
             try:
                 selectors = await asyncio.to_thread(self.selectors, row["id"])
@@ -292,11 +294,34 @@ class RefreshQueue:
                     "download",
                 ):
                     transport_failures[category] += 1
+                    if category == "tls_certificate":
+                        reason = getattr(exc, "certificate_reason", "other")
+                        certificate_reason = (
+                            reason
+                            if reason
+                            in (
+                                "issuer",
+                                "not_yet_valid",
+                                "expired",
+                                "self_signed",
+                                "incomplete_chain",
+                                "hostname",
+                            )
+                            else "other"
+                        )
             except Exception:
                 failures += 1
                 error = "REVIEW_INTERNAL_ERROR"
             finally:
                 SOURCE_REVIEW.reset(token)
+            if row["host"] == "app.legco.gov.hk":
+                legco_outcomes[
+                    (
+                        "certificate_" + certificate_reason
+                        if certificate_reason
+                        else "failed" if error else "completed"
+                    )
+                ] += 1
             if error:
                 outcomes[error] += 1
             if error and len(errors) < 10:
@@ -360,6 +385,11 @@ class RefreshQueue:
             "budgetExhausted": budget_exhausted,
             "cycleComplete": not selected,
         }
+        if legco_outcomes:
+            receipt["lastLegcoReview"] = {
+                "at": time.time(),
+                "outcomes": dict(legco_outcomes),
+            }
         await asyncio.to_thread(self.record_receipt, receipt)
         return receipt
 
@@ -383,6 +413,15 @@ class RefreshQueue:
 
     def record_receipt(self, receipt):
         with self.store.connect() as db:
+            if "lastLegcoReview" not in receipt:
+                previous = db.execute(
+                    "SELECT receipt FROM resource_review_state WHERE id=1"
+                ).fetchone()
+                prior = (
+                    json.loads(previous[0]).get("lastLegcoReview") if previous else None
+                )
+                if prior and prior.get("at", 0) > time.time() - 86400:
+                    receipt = {**receipt, "lastLegcoReview": prior}
             db.execute(
                 "INSERT OR REPLACE INTO resource_review_state VALUES (1,?)",
                 (json.dumps({**receipt, "completedAt": time.time()}),),

@@ -352,3 +352,39 @@ def test_corrupt_compressed_schema_does_not_produce_a_checkpoint(operational):
     with pytest.raises(zlib.error):
         checkpoint(operational.path)
     assert not list(Path(operational.path).parent.glob("checkpoint-*"))
+
+
+def test_split_review_checkpoint_is_one_shot_and_bound_to_instance(
+    operational, monkeypatch
+):
+    monkeypatch.setenv("MCP_HK_OPS_TOKEN", "fixture-only")
+    service = Service(operational)
+    calls = []
+
+    async def audit(*args, **kwargs):
+        calls.append("review")
+
+    monkeypatch.setattr(service.resources, "audit", audit)
+    monkeypatch.setattr(service.racing, "advance", lambda *_: calls.append("racing"))
+    heads = {"Authorization": "Bearer fixture-only", "X-Mcp-Review-Ticket": "a" * 32}
+    other = {**heads, "X-Mcp-Review-Ticket": "b" * 32}
+    with TestClient(create_app(service)) as client:
+        path = "/__ops/refresh?pack=resources"
+        assert (
+            client.post(
+                path, headers={**heads, "X-Mcp-Review-Ticket": "bad"}
+            ).status_code
+            == 400
+        )
+        assert client.post(path, headers=heads).status_code == 204
+        assert client.post("/__ops/backup", headers=other).status_code == 409
+        with TestClient(create_app(Service(operational))) as replacement:
+            assert replacement.post("/__ops/backup", headers=heads).status_code == 409
+        saved = client.post("/__ops/backup", headers=heads)
+        assert (
+            saved.status_code == 200
+            and saved.headers["x-snapshot-sha256"]
+            == hashlib.sha256(saved.content).hexdigest()
+        )
+        assert client.post("/__ops/backup", headers=heads).status_code == 409
+        assert calls == ["racing", "review"]

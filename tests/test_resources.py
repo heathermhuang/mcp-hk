@@ -1275,3 +1275,32 @@ def test_advertised_singleton_flight_list_preserves_parent_and_empty_state():
         assert rows == flights and chosen["parentFields"] == day
     with pytest.raises(DomainError):
         parse(b'[{"list":[]},{"list":[]}]', "JSON", guide["recordPath"])
+
+
+def test_legco_trust_bundle_is_exact_and_verification_remains_mandatory(monkeypatch):
+    from mcp_open_data_hk.resource_fetch import source_tls_context, source_failure
+    import httpx
+
+    calls = []
+    make = httpx.create_ssl_context
+
+    def tracked(**kw):
+        calls.append(kw)
+        return make(**kw)
+
+    monkeypatch.setattr(httpx, "create_ssl_context", tracked)
+    for host in ("app.legco.gov.hk", "app.legco.gov.hk.example.com", "example.com"):
+        ctx = source_tls_context(host)
+        assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+    assert calls == [dict(verify=True, trust_env=False)]
+    err = ssl.SSLCertVerificationError(1, "redacted test value")
+    for code, expected in (
+        (20, "issuer"),
+        (10, "expired"),
+        (62, "hostname"),
+        (999, "other"),
+    ):
+        err.verify_code = code
+        failure = source_failure(err)
+        assert failure.certificate_reason == expected
+        assert "redacted test value" not in str(failure)

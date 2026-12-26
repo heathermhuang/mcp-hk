@@ -394,3 +394,114 @@ def test_isolated_meeting_retry_requires_new_parser_and_targets_only_that_day(
         assert db.execute("select count(*) from racing_accepted").fetchone()[0] == 0
     with pytest.raises(RacingRejected, match="ISOLATED_MEETING_NOT_HELD"):
         store.retry_isolated_meeting(old, sha, client())
+
+
+def timeout_fixture(store, attempt):
+    url = "https://racing.hkjc.com/en-us/local/information/localresults?racedate=2026/11/22&Racecourse=ST&RaceNo=7"
+    with store.connect() as db:
+        db.execute(
+            "UPDATE racing_attempts SET at=1797781036.28,url=?,state='unknown',error='ConnectTimeout' WHERE id=?",
+            (url, attempt),
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-11-22','ST','held','DEVELOPMENT_REQUEST_UNKNOWN',0)"
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-11-18','HV','held','DEVELOPMENT_SOURCE_HELD',0)"
+        )
+        db.execute(
+            "INSERT INTO racing_queue VALUES('2026-11-14','ST','held','HTTP_403',0)"
+        )
+    return url
+
+
+def test_transport_isolation_keeps_full_charge_day_and_other_holds(model):
+    store, attempt, calls = model
+    url = timeout_fixture(store, attempt)
+
+    def approved(body):
+        calls.append(body)
+        return (
+            {"isolated": True}
+            if body["action"] == "isolate_timeout"
+            else {"allowed": True}
+        )
+
+    store.admission = approved
+    with pytest.raises(RacingRejected):
+        store.isolate_timeout(attempt, "2026-11-18")
+    assert not calls
+    for _ in range(2):
+        store.isolate_timeout(attempt, "2026-11-22")
+    assert store.before_source() is None
+    with store.connect() as db:
+        assert list(
+            map(
+                tuple,
+                db.execute("SELECT day,state,error FROM racing_queue ORDER BY day"),
+            )
+        ) == [
+            ("2026-11-14", "held", "HTTP_403"),
+            ("2026-11-18", "partial", None),
+            ("2026-11-22", "held", "DEVELOPMENT_REQUEST_UNKNOWN"),
+        ]
+        assert tuple(
+            db.execute("SELECT state,error,bytes FROM racing_attempts").fetchone()
+        ) == ("unknown", "ConnectTimeout", 409600)
+    for bad in [
+        url,
+        url.replace("RaceNo=7", "RaceNo=8"),
+        url.replace("en-us", "zh-hk"),
+        url.replace("localresults", "archive/localresults"),
+        "https://racing.hkjc.com/en-us/local/information/fixture",
+    ]:
+        with pytest.raises(RacingRejected):
+            store.reserve(bad)
+    with pytest.raises(RacingRejected):
+        store.enqueue([{"date": "2026-11-22", "venue": "ST"}], refresh=True)
+    assert len(calls) == 2
+    with pytest.raises(RacingRejected):
+        store.reserve(url.replace("/11/22", "/11/14"))
+    other = store.reserve(url.replace("/11/22", "/11/18").replace("ST", "HV"))
+    assert (
+        calls[-1]["meetingDay"] == "2026-11-18"
+        and calls[-1]["isolationId"] == REFERENCE
+    )
+    assert store.before_source()["state"] == "held"
+    store.settled(other, "unknown", 409600, "ReadTimeout")
+    assert store.before_source()["state"] == "held"
+    with pytest.raises(RacingRejected):
+        store.isolate_timeout(attempt, "2026-11-22")
+
+
+def test_remote_timeout_isolation_interrupted_or_unconfirmed_stays_held(model):
+    store, attempt, calls = model
+    timeout_fixture(store, attempt)
+    prior = store.fingerprint()
+    with pytest.raises(RacingRejected):
+        store.isolate_timeout(attempt, "2026-11-22")
+    assert prior == store.fingerprint() and store.before_source()["state"] == "held"
+
+    def fail(body):
+        raise TimeoutError()
+
+    store.admission = fail
+    with pytest.raises(TimeoutError):
+        store.isolate_timeout(attempt, "2026-11-22")
+    assert prior == store.fingerprint() and store.before_source()["state"] == "held"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("error", "ReadTimeout"), ("bytes", 1), ("at", 0), ("state", "held")],
+)
+def test_changed_timeout_evidence_cannot_be_isolated(model, field, value):
+    store, attempt, calls = model
+    timeout_fixture(store, attempt)
+    with store.connect() as db:
+        db.execute(
+            "UPDATE racing_attempts SET " + field + "=? WHERE id=?", (value, attempt)
+        )
+    with pytest.raises(RacingRejected):
+        store.isolate_timeout(attempt, "2026-11-22")
+    assert not calls

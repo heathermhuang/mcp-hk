@@ -229,7 +229,7 @@ def create_app(service=None):
             "checkpointPacking": CHECKPOINT_PACKING,
             "resourceLookup": "shared-id-1",
             "racingPipeline": "results-r2-v1",
-            "racingQueuePolicy": "retained-fixtures-2",
+            "racingQueuePolicy": "scoped-timeout-3",
             "racingProfilesPipeline": "profile-observations-r2-v1",
         }
 

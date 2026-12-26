@@ -119,3 +119,33 @@ test('operator timeout comparison returns only a boolean and never changes a hol
  assert.deepEqual(admission.verifyTimeout(id(2)),{matches:false});
  assert.deepEqual(admission.report(now),before);
 });
+
+test('one exact timeout remains pending and fully charged while only other dated results can run',()=>{
+ const {admission,sql}=store(),t=Date.UTC(2026,11,20,15,37,16),later=t+6*86400000;
+ admission.reserve(id(1),t);admission.settle(id(1),'unknown',409600,'ConnectTimeout');
+ assert.equal(admission.reserve(id(2),later,id(1),'2026-11-18').allowed,false);
+ assert.throws(()=>admission.isolateTimeout(id(1),'2026-11-18'));
+ assert.deepEqual(admission.isolateTimeout(id(1),'2026-11-22'),{isolated:true});
+ const reopened=new RacingAdmission(sql);
+ assert.deepEqual(reopened.isolateTimeout(id(1),'2026-11-22'),{isolated:true});
+ for(const [reference,day] of [[undefined,undefined],[id(1),'2026-11-22'],[id(3),'2026-11-18'],[id(1),'2099-01-01']]){
+  assert.equal(reopened.reserve(id(2),later,reference,day).allowed,false);
+ }
+ assert.equal(reopened.reserve(id(2),later,id(1),'2026-11-18').allowed,true);
+ assert.equal(reopened.reserve(id(3),later,id(1),'2026-11-14').allowed,false);
+ reopened.settle(id(2),'success',123,null);
+ assert.equal(reopened.report(t).chargedBytes,409600);
+ assert.equal(reopened.report(later).chargedBytes,123);
+ assert.deepEqual(reopened.verifyTimeout(id(1)),{matches:true});
+ assert.equal(reopened.reserve(id(3),later,id(1),'2026-11-14').allowed,true);
+ reopened.settle(id(3),'held',409600,'HTTP_403');
+ assert.throws(()=>reopened.isolateTimeout(id(1),'2026-11-22'));
+ assert.equal(reopened.reserve(id(4),later,id(1),'2026-11-10').allowed,false);
+});
+test('timeout scope refuses mismatched time, unrelated transport failures and HTTP denials',()=>{
+ for(const [at,state,code] of [[now,'unknown','ConnectTimeout'],[Date.UTC(2026,11,20,15,37,16),'unknown','ReadTimeout'],[Date.UTC(2026,11,20,15,37,16),'held','HTTP_403']]){
+  const {admission}=store();admission.reserve(id(1),at);admission.settle(id(1),state,409600,code);
+  assert.throws(()=>admission.isolateTimeout(id(1),'2026-11-22'));
+  assert.equal(admission.reserve(id(2),at+86400000,id(1),'2026-11-18').allowed,false);
+ }
+});

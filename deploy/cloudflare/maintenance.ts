@@ -1,4 +1,4 @@
-export const EXPECTED_REVIEW_POLICY = 'source-review-15';
+export const EXPECTED_REVIEW_POLICY = 'source-review-16';
 export const EXPECTED_PACKING = 'fixed-schema-v1';
 export function maintenanceRuntimeReady(value: unknown): boolean {
   return value !== null && typeof value === 'object' && 'sourceReviewPolicy' in value && value.sourceReviewPolicy === EXPECTED_REVIEW_POLICY &&
@@ -163,7 +163,7 @@ export async function runScheduledTick(
   }
 }
 
-type Phase = 'select' | 'container' | 'backup' | 'racing' | 'overview' | 'cleanup';
+type Phase = 'select' | 'container' | 'checkpoint' | 'backup' | 'racing' | 'overview' | 'cleanup';
 type Progress = {pack: string; phase: Phase; startedAt: number; leaseUntil: number};
 
 export function maintenanceFailure(response: Response) {
@@ -257,4 +257,22 @@ export async function recordDeliveryFailure(storage:DurableObjectStorage, entry:
     if(rows.some(row=>row.pack===entry.pack && row.scheduledAt===entry.scheduledAt)) return;
     await txn.put('scheduleDeliveryFailures',[entry,...rows.slice(0,19)]);
   });
+}
+
+
+// Only the live owner can proceed. Each leg is sent once. A 204 means that
+// review completed on one backend, never that an R2 backup was committed.
+export async function scheduledReview(
+  request:(path:string,ticket:string)=>Promise<Response>,
+  beforeCheckpoint:()=>Promise<void>,
+) {
+  const ticket=crypto.randomUUID().replaceAll('-','');
+  const review=await request('/__ops/refresh?pack=resources',ticket);
+  if(!review.ok)return review;
+  if(review.status!==204){
+    await review.body?.cancel();
+    throw Error('Review acknowledgement missing');
+  }
+  await beforeCheckpoint();
+  return request('/__ops/backup',ticket);
 }

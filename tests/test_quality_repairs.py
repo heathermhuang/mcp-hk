@@ -942,3 +942,32 @@ async def test_persistent_legco_failures_rotate_by_dataset_and_report_safe_trans
     assert receipt["transportFailures"] == {"dns": 3}
     assert "private value" not in json.dumps(receipt)
     assert [r["id"] for r in q.due(5, now + 10)] == [rows[1]["id"]]
+
+
+@pytest.mark.asyncio
+async def test_last_legco_review_only_carries_bounded_reason_counts(tmp_path):
+    import ssl
+    from mcp_open_data_hk.resource_fetch import source_failure
+
+    s, rows = service_with_resources(tmp_path, count=1)
+    r = rows[0]
+    r["url"] = "https://app.legco.gov.hk/path"
+    with s.store.connect() as db:
+        db.execute("UPDATE inventory_resources SET payload=?", (json.dumps(r),))
+    q = RefreshQueue(s.resources.catalogue)
+
+    async def failing(*args, **kwargs):
+        e = ssl.SSLCertVerificationError(1, "private certificate")
+        e.verify_code = 20
+        raise source_failure(e)
+
+    s.resources.schema = failing
+    a = await q.run(s.resources, 1, 5)
+    assert a["lastLegcoReview"]["outcomes"] == {"certificate_issuer": 1}
+    assert "private certificate" not in json.dumps(a)
+    q.record_receipt({"processed": 0})
+    with s.store.connect() as db:
+        saved = json.loads(
+            db.execute("select receipt from resource_review_state").fetchone()[0]
+        )
+    assert saved["lastLegcoReview"] == a["lastLegcoReview"]

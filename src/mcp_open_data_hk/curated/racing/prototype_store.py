@@ -99,15 +99,18 @@ class ResultsStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def check_source_hold(self, db, url):
+        if db.execute(
+            "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') LIMIT 1"
+        ).fetchone():
+            raise RacingRejected("DEVELOPMENT_SOURCE_HELD")
+
     def reserve(self, url):
         now = time.time()
         day = int(now // 86400) * 86400
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute(
-                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') LIMIT 1"
-            ).fetchone():
-                raise RacingRejected("DEVELOPMENT_SOURCE_HELD")
+            self.check_source_hold(db, url)
             count, size = db.execute(
                 "SELECT count(*),coalesce(sum(bytes),0) FROM racing_attempts WHERE at>=? AND state<>'admission_denied'",
                 (day,),
