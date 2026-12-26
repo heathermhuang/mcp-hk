@@ -1304,3 +1304,50 @@ def test_legco_trust_bundle_is_exact_and_verification_remains_mandatory(monkeypa
         failure = source_failure(err)
         assert failure.certificate_reason == expected
         assert "redacted test value" not in str(failure)
+
+
+def test_legco_issuer_hint_never_accepts_a_failed_chain(monkeypatch):
+    import ssl
+    from types import SimpleNamespace
+    from mcp_open_data_hk import resource_fetch as fetcher
+
+    calls = []
+
+    class Certificate:
+        def get_info(self):
+            return {"issuer": ((("commonName", "DigiCert private detail"),),)}
+
+    class Socket:
+        def __init__(self):
+            self._sslobj = SimpleNamespace(get_unverified_chain=lambda: [Certificate()])
+
+        def do_handshake(self):
+            calls.append("handshake")
+            e = ssl.SSLCertVerificationError(1, "not trusted")
+            e.verify_code = 20
+            raise e
+
+    sock = Socket()
+
+    def wrap(raw, **options):
+        assert options == dict(
+            server_hostname="app.legco.gov.hk", do_handshake_on_connect=False
+        )
+        calls.append("wrap")
+        return sock
+
+    monkeypatch.setattr(
+        fetcher.PinnedHTTP, "connect", lambda self: calls.append("connect")
+    )
+    monkeypatch.setattr(
+        fetcher, "source_tls_context", lambda host: SimpleNamespace(wrap_socket=wrap)
+    )
+    with pytest.raises(ssl.SSLCertVerificationError) as result:
+        fetcher.PinnedHTTPS("app.legco.gov.hk").connect()
+    failure = fetcher.source_failure(result.value)
+    assert failure.issuer_hint == "single_digicert"
+    assert failure.certificate_reason == "issuer"
+    assert calls == ["connect", "wrap", "handshake"]
+    assert fetcher.issuer_hint(None) == "unavailable"
+    sock._sslobj.get_unverified_chain = lambda: [Certificate(), Certificate()]
+    assert fetcher.issuer_hint(sock) == "multiple_digicert"

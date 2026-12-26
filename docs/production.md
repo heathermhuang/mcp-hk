@@ -818,3 +818,10 @@ LegCo reviews on app.legco.gov.hk use the locked CA bundle with certificate
 and hostname verification. Check lastLegcoReview on the resource receipt
 for bounded failure categories on the ordinary rotation. Preserve failures
 and cooldowns. Do not run extra probes or infer validation from an attempt.
+
+Policy source-review-17 distinguishes an issuer failure on a single presented
+certificate from one on a longer chain. The issuerHints counters use a closed
+list of public authority categories, with other and unavailable fallbacks.
+They describe unverified claims from the original failed handshake. Do not
+trust them for authentication or start a second connection. No certificate,
+subject, raw issuer, serial, URL or response content enters the counters.

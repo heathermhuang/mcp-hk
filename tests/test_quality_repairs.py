@@ -959,11 +959,13 @@ async def test_last_legco_review_only_carries_bounded_reason_counts(tmp_path):
     async def failing(*args, **kwargs):
         e = ssl.SSLCertVerificationError(1, "private certificate")
         e.verify_code = 20
+        e.issuer_hint = "single_digicert"
         raise source_failure(e)
 
     s.resources.schema = failing
     a = await q.run(s.resources, 1, 5)
     assert a["lastLegcoReview"]["outcomes"] == {"certificate_issuer": 1}
+    assert a["lastLegcoReview"]["issuerHints"] == {"single_digicert": 1}
     assert "private certificate" not in json.dumps(a)
     q.record_receipt({"processed": 0})
     with s.store.connect() as db:
