@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import hashlib
 import http.client
 import os
 import tempfile
@@ -75,7 +76,19 @@ def source_tls_context(host):
         # Keep the pinned socket and SNI. No retry, proxy or verification bypass.
         import httpx
 
-        return httpx.create_ssl_context(verify=True, trust_env=False)
+        ctx = httpx.create_ssl_context(verify=True, trust_env=False)
+        # This origin presents only its leaf. Supply the one audited issuer
+        # for path construction, never as a substitute for an existing root.
+        ctx.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+        pem = Path(__file__).with_name("hkpost-ssl-ca-3-17.pem").read_text("ascii")
+        der = ssl.PEM_cert_to_DER_cert(pem)
+        if (
+            hashlib.sha256(der).hexdigest()
+            != "cb730c3a5fe958b8bdc5b363892c9f530b33f98a43ce3c2578fce096b4ae233c"
+        ):
+            raise ssl.SSLError("Unexpected LegCo intermediate certificate")
+        ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(der))
+        return ctx
     return ssl.create_default_context()
 
 

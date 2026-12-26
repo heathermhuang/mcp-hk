@@ -825,3 +825,17 @@ list of public authority categories, with other and unavailable fallbacks.
 They describe unverified claims from the original failed handshake. Do not
 trust them for authentication or start a second connection. No certificate,
 subject, raw issuer, serial, URL or response content enters the counters.
+
+### LegCo intermediate certificate
+
+On Dec 26 the ordinary review recorded six single-certificate issuer failures
+for app.legco.gov.hk naming Hongkong Post e-Cert SSL CA 3 - 17. Policy
+source-review-18 supplies just the [public intermediate](https://www1.ecert.gov.hk/root/ecert_ssl_ca_3-17_pem.crt)
+on this exact host. The DER SHA-256 must match the
+[Hongkong Post CA audit, page 10](https://www.ecert.gov.hk/product/cps/ecert/img/HKPCA_WebTrust_CA_2025.pdf#page=10).
+The full chain must verify to an existing trust root with hostname checking.
+Partial-chain trust is disabled. No runtime issuer download or second request
+is permitted. The intermediate expires 3 June 2032. For rotation, check the
+ordinary receipt, verify the replacement against authority documentation and
+the existing roots, and re-run the isolated TLS tests. Never assume a failed
+handshake proves identity or that successful TLS implies valid source data.

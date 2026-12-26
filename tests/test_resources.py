@@ -1351,3 +1351,122 @@ def test_legco_issuer_hint_never_accepts_a_failed_chain(monkeypatch):
     assert fetcher.issuer_hint(None) == "unavailable"
     sock._sslobj.get_unverified_chain = lambda: [Certificate(), Certificate()]
     assert fetcher.issuer_hint(sock) == "multiple_digicert"
+
+
+def test_legco_single_leaf_requires_full_chain_to_existing_root():
+    import hashlib
+    import httpx
+    from mcp_open_data_hk.resource_fetch import source_tls_context
+
+    def fingerprints(ctx):
+        return {
+            hashlib.sha256(der).hexdigest()
+            for der in ctx.get_ca_certs(binary_form=True)
+        }
+
+    approved = "cb730c3a5fe958b8bdc5b363892c9f530b33f98a43ce3c2578fce096b4ae233c"
+    roots = fingerprints(httpx.create_ssl_context(verify=True, trust_env=False))
+    ctx = source_tls_context("app.legco.gov.hk")
+    assert fingerprints(ctx) - roots == {approved}
+    assert roots.issubset(fingerprints(ctx))
+    assert not ctx.verify_flags & ssl.VERIFY_X509_PARTIAL_CHAIN
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+    assert approved not in fingerprints(source_tls_context("app.legco.gov.hk.invalid"))
+
+
+def test_legco_leaf_only_handshake_keeps_root_and_hostname_checks(
+    monkeypatch, tmp_path
+):
+    """One in-memory handshake per case. No external provider or test listener."""
+    import datetime
+    import httpx
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from mcp_open_data_hk.resource_fetch import source_tls_context
+
+    name = "app.legco.gov.hk"
+    pem = serialization.Encoding.PEM
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def issue(subject, ca=None, is_ca=True):
+        key = ec.generate_private_key(ec.SECP256R1())
+        dn = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, subject)])
+        template = (
+            x509.CertificateBuilder()
+            .subject_name(dn)
+            .issuer_name(ca[0].subject if ca else dn)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(hours=1))
+            .not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(
+                x509.BasicConstraints(ca=is_ca, path_length=None), critical=True
+            )
+            .add_extension(
+                x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+                critical=False,
+            )
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                    (ca[1] if ca else key).public_key()
+                ),
+                critical=False,
+            )
+            .add_extension(
+                x509.KeyUsage(
+                    True, False, False, False, False, is_ca, is_ca, None, None
+                ),
+                critical=True,
+            )
+        )
+        if not is_ca:
+            template = template.add_extension(
+                x509.SubjectAlternativeName([x509.DNSName(subject)]), critical=False
+            )
+        return template.sign(ca[1] if ca else key, hashes.SHA256()), key
+
+    root = issue("Test root")
+    issuer = issue("Test issuer", root)
+    leaf, key = issue(name, issuer, False)
+    bundle = tmp_path / "leaf.pem"
+    bundle.write_bytes(
+        leaf.public_bytes(pem)
+        + key.private_bytes(
+            pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(bundle)
+
+    def handshake(extra, host=name):
+        base = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        base.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        for cert in extra:
+            base.load_verify_locations(cadata=cert[0].public_bytes(pem).decode("ascii"))
+        monkeypatch.setattr(httpx, "create_ssl_context", lambda **kw: base)
+        ctx = source_tls_context(name)
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        received, sent = ssl.MemoryBIO(), ssl.MemoryBIO()
+        client = ctx.wrap_bio(incoming, outgoing, server_hostname=host)
+        peer = server.wrap_bio(received, sent, server_side=True)
+        for _ in range(16):
+            try:
+                client.do_handshake()
+                return
+            except ssl.SSLWantReadError:
+                pass
+            received.write(outgoing.read())
+            try:
+                peer.do_handshake()
+            except ssl.SSLWantReadError:
+                pass
+            incoming.write(sent.read())
+        pytest.fail("incomplete handshake")
+
+    for authorities in ([root], [issuer]):
+        with pytest.raises(ssl.SSLCertVerificationError):
+            handshake(authorities)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        handshake([root, issuer], "wrong.invalid")
+    handshake([root, issuer])
