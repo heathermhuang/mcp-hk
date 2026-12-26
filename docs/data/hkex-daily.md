@@ -55,10 +55,15 @@ A partial current date cannot advance the pointer: all four current reports must
 validate. Older unavailable/unqualified pages become explicit coverage gaps rather
 than empty days. Error/login HTML cannot become a successful empty report. Even
 empty valid reports require the known date/header structure and a complete body.
-Default queries cover seven calendar summary days; all unobserved date/categories
-are reported in `queryCoverage` and warnings, including empty queries. The current
-version references up to 31 days of observed reports. Old public versions are kept
-for at least the 48-hour cursor lifetime; queries can pin them for seven days.
+Default queries cover seven calendar summary days. The public adapter reports
+unobserved categories for days that can have scheduled reports in `queryCoverage`
+and warnings, including empty queries. Weekend dates and confirmed exchange
+holidays without a validated report are shown separately as
+`noReportScheduledDates`. An actual report takes precedence over the calendar.
+The accepted snapshot and underlying source-check history retain their original
+data. The current version references up to 31 days of observed reports. Old
+public versions are kept for at least the 48-hour cursor lifetime. Queries can
+pin them for seven days.
 
 ## State and recovery
 
@@ -105,6 +110,18 @@ symlink, environment and lock are separate from company-maintenance ownership.
 Data tools/routes require the existing private backend plus
 `MCP_HK_HKEX_DAILY_ENABLED=true`; Worker activation is `HKEX_DAILY_ENABLED=true`.
 This remains independent of `WEBB_SDI_ARCHIVE_ENABLED` and full-filing policy modes.
+
+The closure calendar follows HKEX's securities-market circulars for
+[2026](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2025/ce_SEHK_CT_075_2025.pdf)
+and [2027](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2026/ce_SEHK_CT_077_2026.pdf).
+Half-days remain eligible for reports. Update the calendar from the next
+published circular. A weekday outside the supplied holiday calendars remains
+eligible for a missing-report flag.
+
+The status endpoint separates checked closure dates from `unavailableRecheckDates`.
+The query response separates closures within the requested window from
+`unobservedReports`. A closure-only window has no outstanding requested reports.
+
 The bilingual `/hkex` browser shows date/gap/check status and selected-page ZIPs
 with JSON, spreadsheet-safe CSV, schema, notice, provenance and per-file hashes.
 
