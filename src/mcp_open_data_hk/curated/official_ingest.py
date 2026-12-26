@@ -39,6 +39,8 @@ class AdmissionDeferred(SourceRejected):
 
 
 class Collector:
+    REQUEST_TIMEOUT = 30
+
     def __init__(self, conn=None, request_limit=48):
         self.conn = conn
         self.request_limit = request_limit
@@ -46,10 +48,15 @@ class Collector:
         self.bytes = 0
         self.checks = []
         self.deadline = time.monotonic() + 780
-        self.client = httpx.Client(timeout=30, follow_redirects=False, trust_env=False)
+        self.client = httpx.Client(
+            timeout=self.REQUEST_TIMEOUT, follow_redirects=False, trust_env=False
+        )
 
-    def check_capacity(self):
-        if self.requests >= self.request_limit or time.monotonic() >= self.deadline:
+    def check_capacity(self, *, minimum_seconds=0):
+        if (
+            self.requests >= self.request_limit
+            or time.monotonic() + minimum_seconds >= self.deadline
+        ):
             raise SourceRejected("RUN_REQUEST_OR_TIME_BUDGET")
         if self.bytes >= 64 * 1024 * 1024:
             raise SourceRejected("RUN_BYTE_OR_TIME_BUDGET")
@@ -63,12 +70,14 @@ class Collector:
                 raise ValueError("Address dispatch requires the owner connection")
             # Pre-dispatch failures roll back the reservation, address claim
             # and queue turn. Only a committed claim can be sent.
+            # Avoid charging a new address when less than one configured
+            # timeout remains. Taking the queue lock can consume that margin.
             try:
-                self.check_capacity()
+                self.check_capacity(minimum_seconds=self.REQUEST_TIMEOUT)
                 with self.conn.transaction():
                     reserved = state.reserve(self.conn)
                     claim()
-                    self.check_capacity()
+                    self.check_capacity(minimum_seconds=self.REQUEST_TIMEOUT)
             except SourceRejected as exc:
                 raise AdmissionDeferred(str(exc)) from exc
         self.requests += 1

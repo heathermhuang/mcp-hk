@@ -743,7 +743,9 @@ a boolean. Neither a match nor a mismatch authorizes a retry. Ordinary late
 success cannot replace a recorded unknown outcome.
 
 The company collector admits provider budget and the address claim within
-one transaction, with a deadline check before commit. Rejection before
+one transaction. Require more than one configured HTTP timeout (30 seconds)
+before reserving and again before committing an address claim. A slow
+response can still exceed the batch deadline after dispatch. Rejection before
 dispatch leaves the queue turn and both budgets untouched. The job reports
 a deferral separately. Once admitted, interruptions and failed reads retain
 their charges. Never rewrite historical receipts to account for this change.

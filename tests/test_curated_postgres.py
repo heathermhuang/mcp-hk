@@ -1780,7 +1780,17 @@ def test_identical_truncated_errors_rotate_without_mutating_evidence(model):
 
 
 @pytest.mark.parametrize(
-    "block", ["requests", "deadline", "midclaim", "bytes", "provider", "hold"]
+    "block",
+    [
+        "requests",
+        "deadline",
+        "midclaim",
+        "late_start",
+        "late_claim",
+        "bytes",
+        "provider",
+        "hold",
+    ],
 )
 def test_address_preflight_preserves_queue_turn_and_charge(model, block, monkeypatch):
     import httpx
@@ -1805,12 +1815,16 @@ def test_address_preflight_preserves_queue_turn_and_charge(model, block, monkeyp
             collector.request_limit = 0
         elif block == "deadline":
             collector.deadline = 0
-        elif block == "midclaim":
+        elif block == "late_start":
+            collector.deadline = ingest.time.monotonic() + 3
+        elif block in {"midclaim", "late_claim"}:
             real_reserve = state.reserve
 
             def delayed(conn):
                 reservation = real_reserve(conn)
-                collector.deadline = 0
+                collector.deadline = (
+                    ingest.time.monotonic() + 6 if block == "late_claim" else 0
+                )
                 return reservation
 
             monkeypatch.setattr(state, "reserve", delayed)
