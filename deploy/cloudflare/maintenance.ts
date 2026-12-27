@@ -79,7 +79,18 @@ export async function commitMaintenance(
   await storage.transaction(async txn=>{
     await checkLease(txn,leaseUntil);
     if(job)await settleJob(txn,job,receipt.status);
-    await txn.put('maintenanceStatus',receipt);
+    const progress=await txn.get<Progress>('maintenanceProgress');
+    if(progress?.leaseUntil===leaseUntil && progress.scheduledAt!==undefined){
+      const end=Date.now();
+      const timing={
+        scheduledAt:progress.scheduledAt,
+        elapsedMs:Math.max(0,end-progress.startedAt),
+        phases:phaseDurations(progress,end),
+      };
+      await txn.put('maintenanceStatus',{...receipt,timing});
+    } else {
+      await txn.put('maintenanceStatus',receipt);
+    }
   });
 }
 
@@ -139,6 +150,17 @@ export function canonicalRedirect(url: URL) {
   return null;
 }
 
+// The RPC and the controller lifetime share the *same* promise. A lost
+// reply cannot arrange another dispatch. The RPC still awaits the full
+// result and propagates failures, including loss of the ownership lease.
+export function ownScheduled<T>(
+  ctx: Pick<DurableObjectState,'waitUntil'>, run:()=>Promise<T>,
+):Promise<T>{
+  const task=run();
+  ctx.waitUntil(task.then(()=>undefined,()=>undefined));
+  return task;
+}
+
 /** Keep a bounded private record of failures even after the next good checkpoint. */
 export async function runScheduledTick(
   storage: DurableObjectStorage, pack: string, scheduledAt: number, run: () => Promise<unknown>,
@@ -166,7 +188,16 @@ export async function runScheduledTick(
 }
 
 type Phase = 'select' | 'container' | 'checkpoint' | 'backup' | 'racing' | 'overview' | 'cleanup';
-type Progress = {pack: string; phase: Phase; startedAt: number; leaseUntil: number};
+type Progress = {
+  pack:string; phase:Phase; startedAt:number; leaseUntil:number;
+  scheduledAt?:number; phaseStartedAt?:number; phases?:Partial<Record<Phase,number>>;
+};
+
+function phaseDurations(progress:Progress,now:number){
+  return {...progress.phases,
+    [progress.phase]:Math.max(0,now-(progress.phaseStartedAt??progress.startedAt)),
+  };
+}
 
 export function maintenanceFailure(response: Response) {
   const detail = response.headers.get('X-Mcp-Maintenance-Failure') || '';
@@ -177,7 +208,7 @@ export function maintenanceFailure(response: Response) {
 
 // The deadline doubles as the ownership token. A terminated invocation cannot
 // run a catch/finally block. Preserve its last confirmed phase on the next claim.
-export async function claimMaintenance(storage: DurableObjectStorage, pack: string) {
+export async function claimMaintenance(storage: DurableObjectStorage, pack: string, scheduledAt?:number) {
   return storage.transaction(async txn => {
     const startedAt = Date.now();
     if ((await txn.get<number>('maintenanceLease') || 0) > startedAt) throw Error('Maintenance already running');
@@ -194,7 +225,7 @@ export async function claimMaintenance(storage: DurableObjectStorage, pack: stri
     const leaseUntil = startedAt + 15 * 60000;
     await txn.delete('seedOwner');
     await txn.put('maintenanceLease', leaseUntil);
-    await txn.put('maintenanceProgress', {pack, phase:'select', startedAt, leaseUntil});
+    await txn.put('maintenanceProgress', {pack, phase:'select', startedAt, leaseUntil, ...(scheduledAt!==undefined ? {scheduledAt} : {})});
     return leaseUntil;
   });
 }
@@ -205,7 +236,9 @@ export async function markMaintenance(storage: DurableObjectStorage, leaseUntil:
     if (prior?.leaseUntil !== leaseUntil || (await txn.get('maintenanceLease')) !== leaseUntil || Date.now() >= leaseUntil) {
       throw Error('Maintenance lease expired');
     }
-    await txn.put('maintenanceProgress', {...prior,pack,phase});
+    const phaseStartedAt=Date.now();
+    await txn.put('maintenanceProgress', {...prior,pack,phase,phaseStartedAt,
+      phases:phaseDurations(prior,phaseStartedAt)});
   });
 }
 
@@ -257,7 +290,12 @@ export async function recordDeliveryFailure(storage:DurableObjectStorage, entry:
   await storage.transaction(async txn=>{
     const rows=await txn.get<DeliveryFailure[]>('scheduleDeliveryFailures') || [];
     if(rows.some(row=>row.pack===entry.pack && row.scheduledAt===entry.scheduledAt)) return;
-    await txn.put('scheduleDeliveryFailures',[entry,...rows.slice(0,19)]);
+    const progress=await txn.get<Progress>('maintenanceProgress');
+    // A failure receipt can arrive after another job has taken ownership.
+    const observed=progress?.scheduledAt===entry.scheduledAt && progress?.phaseStartedAt!==undefined
+      ? {...entry,phase:progress.phase,phaseElapsedMs:Math.max(0,Date.now()-progress.phaseStartedAt)}
+      : entry;
+    await txn.put('scheduleDeliveryFailures',[observed,...rows.slice(0,19)]);
   });
 }
 

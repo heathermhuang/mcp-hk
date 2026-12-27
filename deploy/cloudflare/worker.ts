@@ -7,7 +7,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,poppyDiscovery} from './agent-auth';
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
-import {scheduledReview, deliverScheduled, recordDeliveryFailure, type DeliveryFailure, canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
+import {ownScheduled, scheduledReview, deliverScheduled, recordDeliveryFailure, type DeliveryFailure, canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
 import {maintenanceResponse, maintenanceRuntimeReady, EXPECTED_RACING_POLICY, scheduledMaintenance, maintenancePackForRequest, EXPECTED_PACKING, EXPECTED_REVIEW_POLICY, enqueueScheduled, startScheduled, checkLease, commitMaintenance, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
@@ -181,8 +181,11 @@ export class McpContainer extends Container<Env> {
   }
 
   async runScheduled(pack: string, scheduledAt: number) {
-    if (!await enqueueScheduled(this.ctx.storage, pack, scheduledAt)) return {status:'duplicate'};
-    return runScheduledTick(this.ctx.storage, pack, scheduledAt, () => scheduledMaintenance(this, 'scheduled'));
+    return ownScheduled(this.ctx,async()=>{
+      if (!await enqueueScheduled(this.ctx.storage, pack, scheduledAt)) return {status:'duplicate'};
+      const owner={maintain:(name:string)=>this.maintain(name,scheduledAt)};
+      return runScheduledTick(this.ctx.storage, pack, scheduledAt, () => scheduledMaintenance(owner,'scheduled'));
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -259,7 +262,7 @@ export class McpContainer extends Container<Env> {
     this.ctx.waitUntil(metered.done); return metered.response;
   }
 
-  async maintain(pack: string) {
+  async maintain(pack: string, scheduledAt?:number) {
     new UsageStore(this.ctx.storage.sql).cleanup();
     try { this.attributionStore().cleanup(); }
     catch { console.error(JSON.stringify({event:'usage_attribution_cleanup_failed'})); }
@@ -274,7 +277,7 @@ export class McpContainer extends Container<Env> {
       const bytes = await boundedBody(response, 2000);
       if (!response.ok || !maintenanceRuntimeReady(JSON.parse(new TextDecoder().decode(bytes)))) throw new Error('DATA_RUNTIME_NOT_READY');
     } catch { throw new Error('DATA_RUNTIME_NOT_READY'); }
-    const leaseUntil = await claimMaintenance(this.ctx.storage, pack);
+    const leaseUntil = await claimMaintenance(this.ctx.storage, pack, scheduledAt);
     const phase = (step: Parameters<typeof markMaintenance>[3]) => markMaintenance(this.ctx.storage,leaseUntil,pack,step);
     let interrupted = false;
     let scheduled;
@@ -367,7 +370,7 @@ export class McpContainer extends Container<Env> {
   }
 
   async operationDiagnostics() {
-    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-2', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, racingQueuePolicy: EXPECTED_RACING_POLICY, checkpointPacking: EXPECTED_PACKING, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
+    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-3', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, racingQueuePolicy: EXPECTED_RACING_POLICY, checkpointPacking: EXPECTED_PACKING, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
       maintenanceProgress: await this.ctx.storage.get('maintenanceProgress') || null,
       interruptedMaintenance: await this.ctx.storage.get('interruptedMaintenance') || [],
