@@ -244,3 +244,66 @@ test('a lost lease, ambiguous response or interrupted leg never repeats source w
  const denied=await scheduledReview(async()=>new Response(null,{status:503}),async()=>assert.fail());
  assert.equal(denied.status,503);
 });
+
+test('one controller task stays owned when its caller disconnects during a checkpoint',async()=>{
+ const {ownScheduled,claimMaintenance,markMaintenance,finishMaintenance,commitMaintenance,recordDeliveryFailure}=await import('./maintenance.ts');
+ const storage=queueStore();
+ const now=Date.now(),scheduledAt=Math.floor(now/60000)*60000;
+ let calls=0,release,owned,lease;
+ const transfer=new Promise(resolve=>{release=resolve;});
+ const response=ownScheduled({waitUntil(promise){owned=promise;}},async()=>{
+  calls++;
+  lease=await claimMaintenance(storage,'scheduled',scheduledAt);
+  await markMaintenance(storage,lease,'resources','container');
+  await markMaintenance(storage,lease,'resources','checkpoint');
+  await transfer;
+  await markMaintenance(storage,lease,'resources','backup');
+  await commitMaintenance(storage,lease,undefined,{status:'success',sha256:'verified'});
+  await finishMaintenance(storage,lease);
+  return 'verified';
+ });
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.ok(owned instanceof Promise);
+ const failure={pack:'resources',scheduledAt,elapsedMs:134406,remote:false,retryable:true,overloaded:false};
+ await recordDeliveryFailure(storage,failure);
+ const [entry]=await storage.get('scheduleDeliveryFailures');
+ assert.equal(entry.phase,'checkpoint');
+ assert.ok(entry.phaseElapsedMs>=0);
+ assert.equal(await storage.get('maintenanceStatus'),undefined);
+ await assert.rejects(claimMaintenance(storage,'scheduled'),/already running/);
+ release();
+ await owned;
+ assert.equal(await response,'verified');
+ assert.equal(calls,1);
+ const receipt=await storage.get('maintenanceStatus');
+ assert.equal(receipt.sha256,'verified');
+ assert.equal(receipt.timing.scheduledAt,scheduledAt);
+ assert.ok(receipt.timing.elapsedMs>=0);
+ assert.ok(receipt.timing.phases.checkpoint>=0);
+ assert.equal(await storage.get('maintenanceLease'),undefined);
+ assert.equal((await storage.get('scheduleDeliveryFailures')).length,1);
+});
+
+test('a lost checkpoint remains unknown and cannot release a newer lease',async()=>{
+ const {ownScheduled,claimMaintenance,markMaintenance,commitMaintenance,recordDeliveryFailure}=await import('./maintenance.ts');
+ const storage=queueStore();
+ let owned;
+ const first=await claimMaintenance(storage,'scheduled',60000);
+ await markMaintenance(storage,first,'resources','checkpoint');
+ const task=ownScheduled({waitUntil(promise){owned=promise;}},async()=>{
+  throw Error('simulated disconnect');
+ });
+ await assert.rejects(task,/simulated disconnect/);
+ await owned;
+ assert.equal(await storage.get('maintenanceLease'),first);
+ const original=Date.now;
+ try{
+  Date.now=()=>first+1;
+  const next=await claimMaintenance(storage,'scheduled',120000);
+  await assert.rejects(commitMaintenance(storage,first,undefined,{status:'success'}),/expired/);
+  await recordDeliveryFailure(storage,{pack:'resources',scheduledAt:60000,elapsedMs:134406,remote:false,overloaded:false,retryable:true});
+  assert.equal((await storage.get('scheduleDeliveryFailures'))[0].phase,undefined);
+  assert.equal((await storage.get('interruptedMaintenance'))[0].phase,'checkpoint');
+  assert.equal(await storage.get('maintenanceLease'),next);
+ } finally {Date.now=original;}
+});

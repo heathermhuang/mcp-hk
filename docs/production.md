@@ -885,3 +885,19 @@ filter selection. It must not substitute the format automatically or update
 the original validation. Check both formats through catalogue HTTP and MCP.
 Use the next ordinary source review for upstream acceptance. Do not request
 an extra read to qualify a held source.
+
+### Scheduled maintenance lifetime
+
+Controller contract checkpoint-ownership-3 registers the same maintenance
+promise with the Durable Object's waitUntil and the calling RPC. This allows
+the controller to keep working after caller disconnection. A process reset
+can still interrupt execution. Never send a second review or release a lease
+on the strength of a delivery failure.
+
+The existing maintenance receipt includes the triggering scheduledAt, elapsedMs
+and milliseconds per phase. When the controller still has progress matching
+that occurrence, the bounded delivery history includes phase and phaseElapsedMs.
+Treat a missing phase as unknown. Check the occurrence, committed manifest,
+restore and current lease together. A caller failure remains a failure even
+when that occurrence later commits. No new trigger, retry or polling operation
+is involved.
