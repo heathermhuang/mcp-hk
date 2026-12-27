@@ -232,7 +232,11 @@ def fetch_sync(
                         else "SOURCE_HTTP_ERROR"
                     )
                 )
-                raise DomainError(code, f"Source returned HTTP {response.status}", 502)
+                failure = DomainError(
+                    code, f"Source returned HTTP {response.status}", 502
+                )
+                failure.upstream_status = response.status
+                raise failure
             if int(meta.get("content-length", "0")) > maximum:
                 raise DomainError(
                     "SOURCE_TOO_LARGE", "Source exceeds download budget", 422
@@ -341,7 +345,7 @@ def source_failure(exc):
     return failure
 
 
-async def fetch_file(url, maximum=128_000_000):
+async def fetch_file(url, maximum=128_000_000, *, headers=None, inline_small=False):
     fd, name = tempfile.mkstemp(prefix="mcp-hk-resource-", suffix=".source")
     os.close(fd)
     path = Path(name)
@@ -349,7 +353,14 @@ async def fetch_file(url, maximum=128_000_000):
 
     def download():
         try:
-            return fetch_sync(url, None, maximum, path, deadline=60)
+            result = fetch_sync(url, headers, maximum, path, deadline=60)
+            if inline_small:
+                body, meta, final, status = result
+                if status == 304 or path.stat().st_size <= MAX_BYTES:
+                    data = path.read_bytes() if status != 304 else b""
+                    path.unlink(missing_ok=True)
+                    return data, meta, final, status
+            return result
         finally:
             if cancelled.is_set():
                 path.unlink(missing_ok=True)

@@ -49,6 +49,8 @@
     try {localStorage.setItem(key,JSON.stringify(choice));} catch { /* Choice still applies to this page. */ }
     if (allowed) start();
     else { if (id) window['ga-disable-'+id]=true; removeCookies(); }
+    window.mhkAnalyticsDisabled=!allowed;
+    window.dispatchEvent(new Event('mhk:privacy'));
     dialog.close(); render();
     if (!allowed && loaded) location.reload();
   }

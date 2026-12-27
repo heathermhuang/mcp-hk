@@ -230,7 +230,7 @@ def register_mcp(server, current):
         format: str | None = None,
         status: str | None = None,
     ) -> dict:
-        """Connected query entries return their direct HTTP/MCP access instructions. For source datasets, list actual resource IDs, formats, language aliases, original URLs and validation status. Where present, queryGuide gives source-specific fields, selection and scope. Use format="JSON" (or another exact uppercase format) and optional status to narrow large resource lists."""
+        """Connected query entries return their direct HTTP/MCP access instructions. For source datasets, list actual resource IDs, formats, language aliases, original URLs and validation status. An alternateFormat points to a separately validated resource for the same filter. A feed_only check has no verified entry count. Where present, queryGuide gives source-specific fields, selection and scope. Use format="JSON" (or another exact uppercase format) and optional status to narrow large resource lists."""
         current().resources.catalogue.dataset(datasetId)
         return current().resources.catalogue.resources(
             datasetId, status, format, limit, offset

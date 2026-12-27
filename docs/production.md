@@ -862,3 +862,26 @@ queue, accepted results and attempt count against the prior state. Check
 data.isolatedLayouts and data.isolatedTimeouts over HTTP and MCP. Restore
 the five schedules and verify only unrelated past results progress on
 ordinary ticks. Every other unresolved request still blocks collection.
+
+### LegCo record checks, 27 December 2026
+
+Policy source-review-19 keeps the original source deadlines and access
+limits. Persistent unvalidated LegCo HTTP and transport failures share the
+same one-per-dataset retry rotation. The last review carries bounded HTTP
+status, size and transport categories. An HTTP error does not establish
+a missing record. Keep restricted and oversized resources held.
+
+The LegCo XML reader handles the inventoried OData endpoints only. Count
+top-level Atom entries and retain inline relationships as nested data.
+Reject partial pages, conflicting counts and duplicate fields. Only a new
+read using the entry reader can establish entry counts. Existing envelope
+observations retain their original timestamps and history. Directory
+metadata labels them feed_only and omits an inferred entry total.
+
+LegCo JSON uses a single transfer with the existing streamed file ceiling,
+keeping small responses on the in-memory reader. The directory may offer
+a separately validated alternateFormat for the same dataset, endpoint and
+filter selection. It must not substitute the format automatically or update
+the original validation. Check both formats through catalogue HTTP and MCP.
+Use the next ordinary source review for upstream acceptance. Do not request
+an extra read to qualify a held source.

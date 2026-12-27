@@ -36,7 +36,7 @@ from .resource_stream import FileRows
 from .resource_formats import parse
 from .resource_serializations import read as read_serialization
 from . import published_files, hydro_requests, wind_csv, cyclone_list
-from . import census_xml_archives
+from . import legco, census_xml_archives
 from .published_requests import (
     request_template,
     annotate_response,
@@ -923,6 +923,12 @@ class Resources:
                 sort_keys=True,
             ).encode()
         ).hexdigest()
+        atom_reader = (
+            legco.atom(resource) and not record_path and not sheet and layer is None
+        )
+        if atom_reader:
+            # An envelope hash or ETag does not establish parsed entry rows.
+            key = hashlib.sha256((legco.REVISION + ":" + key).encode()).hexdigest()
         previous_key = key if resource.get("format") == "CSV" else None
         if previous_key:
             key = hashlib.sha256(("csv-reader-2:" + previous_key).encode()).hexdigest()
@@ -1059,6 +1065,14 @@ class Resources:
                             conditional["If-None-Match"] = check["etag"]
                         if (cached or review_validation) and check.get("modified"):
                             conditional["If-Modified-Since"] = check["modified"]
+                        # The existing JSON fallback downloads a large response twice.
+                        # For inventoried LegCo queries spool one transfer under the
+                        # same file limit, retaining the normal small-response reader.
+                        legco_json = (
+                            fmt == "JSON"
+                            and payload is None
+                            and legco.selection(resource) is not None
+                        )
                         try:
                             if profile and profile.arrivals:
                                 conditional = {"Cache-Control": "no-cache"}
@@ -1069,18 +1083,29 @@ class Resources:
                                     conditional,
                                     payload=json.dumps(payload).encode(),
                                 )
+                            elif legco_json:
+                                body, headers, final, status = await fetch_file(
+                                    url, headers=conditional, inline_small=True
+                                )
+                                if isinstance(body, Path) and not record_path:
+                                    record_path = "value"
                             else:
                                 body, headers, final, status = await fetch(
                                     url, conditional
                                 )
                         except DomainError as exc:
-                            if exc.code != "SOURCE_TOO_LARGE" or fmt not in {
-                                "CSV",
-                                "JSON",
-                                "GEOJSON",
-                                "API",
-                                "GTFS",
-                            }:
+                            if (
+                                legco_json
+                                or exc.code != "SOURCE_TOO_LARGE"
+                                or fmt
+                                not in {
+                                    "CSV",
+                                    "JSON",
+                                    "GEOJSON",
+                                    "API",
+                                    "GTFS",
+                                }
+                            ):
                                 raise
                             body, headers, final, status = await fetch_file(url)
                         if status == 304 and profile and profile.arrivals:
@@ -1225,6 +1250,12 @@ class Resources:
                         else extra.get("sourceContentHash")
                         or hashlib.sha256(body).hexdigest()
                     )
+                    if atom_reader:
+                        schema["sourceContentHash"] = digest
+                        schema["versionScope"] = "reader_and_source_response"
+                        digest = hashlib.sha256(
+                            (legco.REVISION + ":" + digest).encode()
+                        ).hexdigest()
                     if fmt == "CSV" and not isinstance(rows, FileRows):
                         schema["sourceContentHash"] = digest
                         schema["versionScope"] = "reader_and_source_response"

@@ -163,3 +163,18 @@ these distinctions. Unclassified throttles may occur before reading a body.
 Do not attribute them to a particular tool. Installations cover voluntary
 linked activity across measured operations, including building lookups.
 independentUsage stays null without separate evidence.
+
+### Optional client configuration
+
+On /connect, the default copy action includes no installation header.
+For Codex and Cursor, the separate optional copy action generates a new
+UUIDv4 locally and adds it only to the private configuration copied to the
+clipboard. Do not commit that configuration. Remove the
+`X-Mcp-Usage-Installation` header and reload the client to stop sending it.
+Changing a website preference cannot edit a configuration already copied.
+
+The page disables the optional action for DNT, GPC and explicit opt-outs.
+It never sends the generated value to a browser analytics service or saves
+it to web storage. The server ignores the header on signed operator tests.
+A voluntary returning installation is evidence of repeated use of one
+configuration. Independent customer use requires separate confirmation.
