@@ -505,3 +505,99 @@ def test_changed_timeout_evidence_cannot_be_isolated(model, field, value):
     with pytest.raises(RacingRejected):
         store.isolate_timeout(attempt, "2026-11-22")
     assert not calls
+
+
+def paired_fixture(model):
+    store, attempt, calls = model
+    url = timeout_fixture(store, attempt)
+    store.admission = lambda _: {"isolated": True}
+    store.isolate_timeout(attempt, "2026-11-22")
+    other = url.replace("11/22", "11/14").replace("RaceNo=7", "RaceNo=6")
+    with store.connect() as db:
+        db.execute(
+            "UPDATE racing_queue SET error='PUBLIC_RESULTS_LAYOUT_DRIFT' WHERE day='2026-11-14'"
+        )
+        num = db.execute(
+            "INSERT INTO racing_attempts(at,url,state,error) VALUES(?,?,'held','PUBLIC_RESULTS_LAYOUT_DRIFT')",
+            (1798283536.3181016, other),
+        ).lastrowid
+        db.execute("INSERT INTO racing_remote_requests VALUES(?,?)", (num, "b" * 32))
+
+    def admit(body):
+        calls.append(body)
+        return (
+            {"isolated": True}
+            if body["action"] == "isolate_layout"
+            else {"allowed": True}
+        )
+
+    store.admission = admit
+    return store, num, url, other, calls
+
+
+def test_paired_scope_blocks_both_meetings_and_any_new_hold(model):
+    store, num, url, other, calls = paired_fixture(model)
+    assert store.before_source()["state"] == "held"
+    before = store.fingerprint()
+    for bad in [(num + 1, "2026-11-14"), (num, "2026-11-22"), (True, "2026-11-14")]:
+        with pytest.raises(RacingRejected):
+            store.isolate_layout(*bad)
+    assert not calls
+    for _ in range(2):
+        store.isolate_layout(num, "2026-11-14")
+    assert store.before_source() is None
+    after = store.fingerprint()
+    assert [k for k, v in before.items() if v != after[k]] == ["racing_control"]
+    for held in [
+        url,
+        other,
+        other.replace("en-us", "zh-hk"),
+        other.replace("RaceNo=6", "RaceNo=1"),
+    ]:
+        with pytest.raises(RacingRejected):
+            store.reserve(held)
+    with pytest.raises(RacingRejected):
+        store.enqueue([{"date": "2026-11-14", "venue": "ST"}], refresh=True)
+    with pytest.raises(RacingRejected, match="MEETING_ON_HOLD"):
+        store.reconcile_parser_fix(num, "0" * 64)
+    assert len(calls) == 2
+    k = store.reserve(url.replace("11/22", "11/18").replace("ST", "HV"))
+    assert calls[-1]["layoutId"] == "b" * 32 and calls[-1]["isolationId"] == REFERENCE
+    assert store.before_source()["state"] == "held"
+    store.settled(k, "held", 409600, "HTTP_403")
+    assert store.before_source()["state"] == "held"
+    with pytest.raises(RacingRejected):
+        store.isolate_layout(num, "2026-11-14")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "bytes=1",
+        "at=0",
+        "error='HTTP_400'",
+        "url=replace(url,'RaceNo=6','RaceNo=7')",
+        "url=replace(url,'en-us','zh-hk')",
+    ],
+)
+def test_layout_refuses_other_evidence(model, change):
+    store, num, _, _, calls = paired_fixture(model)
+    with store.connect() as db:
+        db.execute("UPDATE racing_attempts SET " + change + " WHERE id=?", (num,))
+    with pytest.raises(RacingRejected):
+        store.isolate_layout(num, "2026-11-14")
+    assert not calls and store.before_source()["state"] == "held"
+
+
+def test_layout_loss_or_later_divergence_stops_admission(model):
+    store, num, _, _, _ = paired_fixture(model)
+    valid = store.admission
+    store.admission = lambda _: {"isolated": False}
+    with pytest.raises(RacingRejected):
+        store.isolate_layout(num, "2026-11-14")
+    assert store.before_source()["state"] == "held"
+    store.admission = valid
+    store.isolate_layout(num, "2026-11-14")
+    with store.connect() as db:
+        db.execute("UPDATE racing_attempts SET bytes=1 WHERE id=?", (num,))
+    assert store.before_source()["state"] == "held"

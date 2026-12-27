@@ -797,7 +797,7 @@ same process and a single-use ticket. A 409 or interrupted transfer retains
 ownership until expiry. Never replay either leg. Check the manifest, digest
 and isolated restore before reporting success.
 
-The operator-authorized exception applies only to the 2026-11-22 Sha Tin
+The original operator-authorized exception applies only to the 2026-11-22 Sha Tin
 race 7 ConnectTimeout at 2026-12-20 15:37:16 UTC. While the resource trigger
 is paused and the controller idle, match the local attempt to its pending
 durable receipt with verify_timeout. Use the private racing operator action
@@ -839,3 +839,26 @@ is permitted. The intermediate expires 3 June 2032. For rotation, check the
 ordinary receipt, verify the replacement against authority documentation and
 the existing roots, and re-run the isolated TLS tests. Never assume a failed
 handshake proves identity or that successful TLS implies valid source data.
+
+
+### Second racing hold, 27 December 2026
+
+The only additional exception is the English Sha Tin race 6 results layout
+rejection for 2026-11-14 at 2026-12-26 11:12:16 UTC. Keep both the layout
+rejection and the 2026-11-22 timeout unresolved and fully charged. Never
+retry either request or classify the layout as repaired. Neither held
+meeting can be refreshed or published.
+
+With the resource trigger paused, verify scoped-holds-4 on the controller
+and backend, idle leases and the accepted manifest. Match both local
+receipts to the durable admissions using verify_timeout and verify_layout.
+The authenticated racing action isolate_layout accepts the exact local
+attempt and meetingDay 2026-11-14. It makes no source request. A lost
+response requires inspection of both ledgers and the accepted backup
+before any further action. A missing or changed receipt stops admission.
+
+Restore the exact operator checkpoint. Compare the two original charges,
+queue, accepted results and attempt count against the prior state. Check
+data.isolatedLayouts and data.isolatedTimeouts over HTTP and MCP. Restore
+the five schedules and verify only unrelated past results progress on
+ordinary ticks. Every other unresolved request still blocks collection.

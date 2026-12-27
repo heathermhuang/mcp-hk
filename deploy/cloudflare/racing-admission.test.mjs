@@ -137,7 +137,8 @@ test('one exact timeout remains pending and fully charged while only other dated
  assert.equal(reopened.report(t).chargedBytes,409600);
  assert.equal(reopened.report(later).chargedBytes,123);
  assert.deepEqual(reopened.verifyTimeout(id(1)),{matches:true});
- assert.equal(reopened.reserve(id(3),later,id(1),'2026-11-14').allowed,true);
+ assert.equal(reopened.reserve(id(3),later,id(1),'2026-11-14').allowed,false);
+ assert.equal(reopened.reserve(id(3),later,id(1),'2026-11-11').allowed,true);
  reopened.settle(id(3),'held',409600,'HTTP_403');
  assert.throws(()=>reopened.isolateTimeout(id(1),'2026-11-22'));
  assert.equal(reopened.reserve(id(4),later,id(1),'2026-11-10').allowed,false);
@@ -148,4 +149,48 @@ test('timeout scope refuses mismatched time, unrelated transport failures and HT
   assert.throws(()=>admission.isolateTimeout(id(1),'2026-11-22'));
   assert.equal(admission.reserve(id(2),at+86400000,id(1),'2026-11-18').allowed,false);
  }
+});
+
+function twoHolds() {
+ const {admission,sql,db}=store(),first=Date.UTC(2026,11,20,15,37,16),second=Date.UTC(2026,11,26,11,12,16);
+ admission.reserve(id(1),first);
+ admission.settle(id(1),'unknown',409600,'ConnectTimeout');
+ admission.isolateTimeout(id(1),'2026-11-22');
+ // The existing reservation predates the new policy.
+ sql.exec("INSERT INTO racing_admissions VALUES(?,?,?,409600,'held','PUBLIC_RESULTS_LAYOUT_DRIFT')",id(2),Math.floor(second/86400000),second);
+ return {admission,sql,db,first,second};
+}
+
+test('both original requests stay blocked, fully charged and unresolved across replacement',()=>{
+ const {admission,sql,first,second}=twoHolds(),t=second+86400000;
+ const before=[admission.report(first),admission.report(second)];
+ assert.deepEqual(admission.verifyLayout(id(2),id(1)),{matches:true});
+ assert.equal(admission.reserve(id(3),t,id(1),'2026-11-11',id(2)).allowed,false);
+ assert.throws(()=>admission.isolateLayout(id(2),id(1),'2026-11-22'));
+ assert.throws(()=>admission.isolateLayout(id(2),id(4),'2026-11-14'));
+ for(let n=0;n<2;n++)assert.deepEqual(admission.isolateLayout(id(2),id(1),'2026-11-14'),{isolated:true});
+ const reopened=new RacingAdmission(sql);
+ for(const day of ['2026-11-14','2026-11-22',undefined,'2026-12-31']){
+  assert.equal(reopened.reserve(id(3),t,id(1),day,id(2)).allowed,false);
+ }
+ for(const layout of [undefined,id(5)])assert.equal(reopened.reserve(id(3),t,id(1),'2026-11-11',layout).allowed,false);
+ assert.throws(()=>reopened.settle(id(2),'reviewed_parser',0,'PUBLIC_RESULTS_LAYOUT_DRIFT'));
+ assert.deepEqual([reopened.report(first),reopened.report(second)],before);
+ assert.equal(reopened.reserve(id(3),t,id(1),'2026-11-11',id(2)).allowed,true);
+ assert.equal(reopened.reserve(id(4),t,id(1),'2026-11-08',id(2)).allowed,false);
+ reopened.settle(id(3),'held',409600,'HTTP_403');
+ assert.equal(reopened.reserve(id(4),t,id(1),'2026-11-08',id(2)).allowed,false);
+ assert.throws(()=>reopened.isolateLayout(id(2),id(1),'2026-11-14'));
+});
+
+test('a different hold, charge, timestamp or missing time-out cannot use the layout exception',()=>{
+ for(const change of ["code='HTTP_403'","at=0","bytes=1","state='pending'"]){
+  const {admission,sql}=twoHolds();
+  sql.exec("UPDATE racing_admissions SET "+change+" WHERE id=?",id(2));
+  assert.throws(()=>admission.isolateLayout(id(2),id(1),'2026-11-14'));
+ }
+ const {admission,sql,second}=twoHolds();
+ admission.isolateLayout(id(2),id(1),'2026-11-14');
+ sql.exec("DELETE FROM racing_admissions WHERE id=?",id(1));
+ assert.equal(admission.reserve(id(3),second,id(1),'2026-11-11',id(2)).allowed,false);
 });

@@ -68,18 +68,49 @@ export class RacingAdmission {
     return {isolated:true};
   }
 
-  reserve(id:string,now=Date.now(),isolationId?:string,meetingDay?:string){
+  private timeoutScoped(id:string) {
+    if(![...this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='racing_timeout_scope'")].length)return false;
+    return [...this.sql.exec("SELECT 1 FROM racing_timeout_scope WHERE singleton=1 AND original=? AND meeting_day='2026-11-22'",id)].length===1;
+  }
+
+  private layoutScope() {
+    if(![...this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='racing_layout_scope'")].length)return undefined;
+    return [...this.sql.exec('SELECT original,timeout_id FROM racing_layout_scope WHERE singleton=1')][0];
+  }
+
+  verifyLayout(id:string,timeout:string) {
+    if(!/^[a-f0-9]{32}$/.test(id)||!this.timeoutScoped(timeout)||!this.verifyTimeout(timeout).matches)return {matches:false};
+    const [row]=this.sql.exec("SELECT at FROM racing_admissions WHERE id=? AND state='held' AND code='PUBLIC_RESULTS_LAYOUT_DRIFT' AND bytes=?",id,MAX_BODY);
+    const other=[...this.sql.exec("SELECT 1 FROM racing_admissions WHERE state IN ('pending','held') AND id NOT IN (?,?) LIMIT 1",id,timeout)];
+    return {matches:!!row && Math.abs(Number(row.at)-Date.UTC(2026,11,26,11,12,16))<=30000 && !other.length};
+  }
+
+  isolateLayout(id:string,timeout:string,day:string) {
+    if(day!=='2026-11-14'||!this.verifyLayout(id,timeout).matches)throw Error('RACING_LAYOUT_NOT_APPROVED');
+    // The original full charges remain in the admission ledger. A stale
+    // backend missing either scope cannot make a new reservation.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS racing_layout_scope(singleton INTEGER PRIMARY KEY CHECK(singleton=1),original TEXT NOT NULL,timeout_id TEXT NOT NULL)");
+    this.sql.exec("INSERT OR IGNORE INTO racing_layout_scope VALUES(1,?,?)",id,timeout);
+    const scope=this.layoutScope();
+    if(scope?.original!==id || scope.timeout_id!==timeout)throw Error('RACING_LAYOUT_CONFLICT');
+    return {isolated:true};
+  }
+
+  reserve(id:string,now=Date.now(),isolationId?:string,meetingDay?:string,layoutId?:string){
     if(!/^[a-f0-9]{32}$/.test(id))throw new Error('RACING_ADMISSION_ID');
     if([...this.sql.exec('SELECT id FROM racing_admissions WHERE id=?',id)].length)return {allowed:false,code:'RACING_RESERVATION_EXISTS'};
-    const pending=[...this.sql.exec("SELECT id,state,code,bytes FROM racing_admissions WHERE state IN ('pending','held') LIMIT 2")];
-    if(pending.length || isolationId || meetingDay){
+    const scope=this.layoutScope();
+    const pending=[...this.sql.exec("SELECT 1 FROM racing_admissions WHERE state IN ('pending','held') LIMIT 1")];
+    if(pending.length || isolationId || meetingDay || layoutId || scope){
       const blocked={allowed:false,code:'RACING_SOURCE_HELD'};
-      if(pending.length!==1 || !isolationId || !meetingDay || !/^20\d{2}-\d{2}-\d{2}$/.test(meetingDay)
-          || meetingDay==='2026-11-22' || meetingDay>=new Date(now).toISOString().slice(0,10)
-          || pending[0].id!==isolationId || pending[0].state!=='pending' || pending[0].code!=='ConnectTimeout'
-          || pending[0].bytes!==MAX_BODY) return blocked;
-      if(![...this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='racing_timeout_scope'")].length)return blocked;
-      if(![...this.sql.exec("SELECT 1 FROM racing_timeout_scope WHERE singleton=1 AND original=? AND meeting_day='2026-11-22'",isolationId)].length)return blocked;
+      if(!isolationId || !meetingDay || !/^20\d{2}-\d{2}-\d{2}$/.test(meetingDay)
+          || meetingDay==='2026-11-22' || meetingDay==='2026-11-14'
+          || meetingDay>=new Date(now).toISOString().slice(0,10))return blocked;
+      if(scope || layoutId){
+        if(!layoutId || scope?.original!==layoutId || scope.timeout_id!==isolationId ||
+           !this.verifyLayout(layoutId,isolationId).matches)return blocked;
+      } else if(!this.timeoutScoped(isolationId) || !this.verifyTimeout(isolationId).matches ||
+        [...this.sql.exec("SELECT 1 FROM racing_admissions WHERE state IN ('pending','held') AND id<>? LIMIT 1",isolationId)].length)return blocked;
     }
     const day=Math.floor(now/86400000),usage=[...this.sql.exec('SELECT count(*) n,coalesce(sum(bytes),0) bytes FROM racing_admissions WHERE day=?',day)][0];
     if(Number(usage.n)>=200||Number(usage.bytes)+MAX_BODY>MAX_BYTES)return {allowed:false,code:'RACING_DAILY_BUDGET'};
@@ -95,7 +126,7 @@ export class RacingAdmission {
   }
   settle(id:string,state:string,bytes:number,code:string|null){
     if(!['success','held','unknown','reviewed_parser'].includes(state)||!Number.isInteger(bytes)||bytes<0||bytes>MAX_BODY||code!==null&&!/^[A-Za-z0-9_]{1,80}$/.test(code))throw new Error('RACING_ADMISSION_SETTLEMENT');
-    const row=[...this.sql.exec('SELECT state,code FROM racing_admissions WHERE id=?',id)][0];
+    const row=[...this.sql.exec('SELECT state,code,at FROM racing_admissions WHERE id=?',id)][0];
     if(!row)throw new Error('RACING_ADMISSION_NOT_FOUND');
     if(row.state==='pending' && row.code!==null && row.code!=='REDIRECT_INSPECTION'){
       if(state==='unknown' && row.code===code && bytes===MAX_BODY)return {settled:false};
@@ -106,6 +137,8 @@ export class RacingAdmission {
       if(!code || code==='REDIRECT_INSPECTION')code='REQUEST_UNKNOWN';
     }
     if(state==='reviewed_parser'){
+      if(this.layoutScope()?.original===id || (row.code==='PUBLIC_RESULTS_LAYOUT_DRIFT' &&
+          Math.abs(Number(row.at)-Date.UTC(2026,11,26,11,12,16))<=30000))throw Error('RACING_MEETING_ON_HOLD');
       if(row.state==='settled'&&['PUBLIC_RESULTS_LAYOUT_DRIFT','INVALID_RACING_ID','UNKNOWN_RESULT_CODE'].includes(String(row.code)))return {settled:true};
       if(row.state!=='held'||!['PUBLIC_RESULTS_LAYOUT_DRIFT','INVALID_RACING_ID','UNKNOWN_RESULT_CODE'].includes(String(row.code)))throw new Error('RACING_HOLD_NOT_REVIEWABLE');
     }else if(row.state!=='pending')return {settled:row.state==='settled'};

@@ -387,6 +387,12 @@ def register_operations(app, service):
                     await asyncio.to_thread(
                         service.racing.store.calendar, body["year"], body["month"]
                     )
+                elif body.get("action") == "isolate_layout":
+                    await asyncio.to_thread(
+                        service.racing.store.isolate_layout,
+                        body["attempt"],
+                        body["meetingDay"],
+                    )
                 elif body.get("action") == "isolate_timeout":
                     await asyncio.to_thread(
                         service.racing.store.isolate_timeout,
