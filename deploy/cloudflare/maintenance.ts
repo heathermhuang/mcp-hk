@@ -1,7 +1,9 @@
 export const EXPECTED_REVIEW_POLICY = 'source-review-18';
+export const EXPECTED_RACING_POLICY = 'scoped-holds-4';
 export const EXPECTED_PACKING = 'fixed-schema-v1';
 export function maintenanceRuntimeReady(value: unknown): boolean {
   return value !== null && typeof value === 'object' && 'sourceReviewPolicy' in value && value.sourceReviewPolicy === EXPECTED_REVIEW_POLICY &&
+    'racingQueuePolicy' in value && value.racingQueuePolicy===EXPECTED_RACING_POLICY &&
     'checkpointPacking' in value && value.checkpointPacking===EXPECTED_PACKING;
 }
 

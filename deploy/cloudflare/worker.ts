@@ -8,7 +8,7 @@ import {AgentAuthService,isAgentAuthPath,protectedDataPath,dataRequestHeaders,po
 import {discoveryTarget,discoveryLinks} from './discovery';
 import { scheduledPack } from './cron';
 import {scheduledReview, deliverScheduled, recordDeliveryFailure, type DeliveryFailure, canonicalRedirect, runScheduledTick, claimMaintenance, markMaintenance, finishMaintenance, maintenanceFailure} from './maintenance';
-import {maintenanceResponse, maintenanceRuntimeReady, scheduledMaintenance, maintenancePackForRequest, EXPECTED_PACKING, EXPECTED_REVIEW_POLICY, enqueueScheduled, startScheduled, checkLease, commitMaintenance, scheduledStatus} from './maintenance';
+import {maintenanceResponse, maintenanceRuntimeReady, EXPECTED_RACING_POLICY, scheduledMaintenance, maintenancePackForRequest, EXPECTED_PACKING, EXPECTED_REVIEW_POLICY, enqueueScheduled, startScheduled, checkLease, commitMaintenance, scheduledStatus} from './maintenance';
 import {probePublicSource} from './source-probe';
 import {relayApprovedSource} from './source-relay';
 import {saveOverview, serveOverview} from './overview';
@@ -74,11 +74,13 @@ export class AgentAuth extends DurableObject<Env> {
 }
 
 export class McpContainer extends Container<Env> {
-  racingAdmission(input:{action:string;id?:string;isolationId?:string;meetingDay?:string;referenceId?:string;inspectionId?:string;evidenceSha256?:string;state?:string;bytes?:number;code?:string|null}){
+  racingAdmission(input:{action:string;id?:string;isolationId?:string;layoutId?:string;meetingDay?:string;referenceId?:string;inspectionId?:string;evidenceSha256?:string;state?:string;bytes?:number;code?:string|null}){
     const admission=new RacingAdmission(this.ctx.storage.sql);
     if(input.action==='verify_timeout')return admission.verifyTimeout(String(input.id));
     if(input.action==='isolate_timeout')return admission.isolateTimeout(String(input.id),String(input.meetingDay));
-    if(input.action==='reserve')return admission.reserve(String(input.id),Date.now(),input.isolationId,input.meetingDay);
+    if(input.action==='verify_layout')return admission.verifyLayout(String(input.id),String(input.isolationId));
+    if(input.action==='isolate_layout')return admission.isolateLayout(String(input.id),String(input.isolationId),String(input.meetingDay));
+    if(input.action==='reserve')return admission.reserve(String(input.id),Date.now(),input.isolationId,input.meetingDay,input.layoutId);
     if(input.action==='inspect_redirect')return admission.reserveRedirectInspection(String(input.referenceId),String(input.id));
     if(input.action==='inspect_redirect_shape')return admission.reserveRedirectInspection(String(input.referenceId),String(input.id),Date.now(),true);
     if(input.action==='isolate_incomplete_meeting')return admission.isolateMeeting(String(input.id),String(input.evidenceSha256));
@@ -365,7 +367,7 @@ export class McpContainer extends Container<Env> {
   }
 
   async operationDiagnostics() {
-    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-2', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, checkpointPacking: EXPECTED_PACKING, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
+    return {workerRelease: this.env.RELEASE_COMMIT || null, controllerContract:'checkpoint-ownership-2', credentialBoundary:'edge-and-controller-v1', maintenancePolicy: EXPECTED_REVIEW_POLICY, racingQueuePolicy: EXPECTED_RACING_POLICY, checkpointPacking: EXPECTED_PACKING, idleTimeout: this.sleepAfter, leaseUntil: await this.ctx.storage.get<number>('maintenanceLease') || null,
       seedLease: Boolean(await this.ctx.storage.get<string>('seedOwner')),
       maintenanceProgress: await this.ctx.storage.get('maintenanceProgress') || null,
       interruptedMaintenance: await this.ctx.storage.get('interruptedMaintenance') || [],

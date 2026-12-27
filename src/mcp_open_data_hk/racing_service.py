@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from .contracts import DomainError
 from .curated.racing.prototype import PrototypeReader
 from .curated.racing.policy import RacingRejected, canonical
-from .racing_store import RacingStore, HELD_DAY
+from .racing_store import RacingStore, HELD_DAY, LAYOUT_DAY, LAYOUT_ERROR
 
 ingestion_context = ContextVar("racing_ingestion", default=None)
 
@@ -98,19 +98,8 @@ class RacingReader(PrototypeReader):
                     "SELECT count(*) AS observedRaces,coalesce(sum(json_array_length(json_extract(r.value,'$.dividends.quotes'))),0) AS quotedRows FROM racing_accepted a JOIN racing_snapshots s USING(version),json_each(s.payload,'$.races') r WHERE json_extract(r.value,'$.dividends.state')='observed'"
                 ).fetchone()
             )
-            held = db.execute(
-                "SELECT state,error FROM racing_attempts WHERE state IN ('reserved','unknown','held') ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            timeout = self.store.isolated_timeout(db)
-            if (
-                timeout
-                and held
-                and not db.execute(
-                    "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','unknown','held') AND id<>?",
-                    (timeout["id"],),
-                ).fetchone()
-            ):
-                held = None
+            timeout, layout = self.store.scoped_receipts(db)
+            held = self.store.other_hold(db, timeout, layout)
             held_meetings = [
                 dict(r)
                 for r in db.execute(
@@ -138,6 +127,20 @@ class RacingReader(PrototypeReader):
                 "queue": queue,
                 "incompleteMeetings": held_meetings,
                 "hold": dict(held) if held else None,
+                "isolatedLayouts": (
+                    [
+                        {
+                            "day": LAYOUT_DAY,
+                            "venue": "ST",
+                            "race": 6,
+                            "state": "held",
+                            "error": LAYOUT_ERROR,
+                            "retryAllowed": False,
+                        }
+                    ]
+                    if layout
+                    else []
+                ),
                 "isolatedTimeouts": (
                     [
                         {

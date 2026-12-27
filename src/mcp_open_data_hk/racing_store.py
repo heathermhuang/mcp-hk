@@ -27,6 +27,10 @@ from .racing_calendar import source_url, CalendarCollector
 HELD_DAY = "2026-11-22"
 HELD_AT = 1797781036  # 2026-12-20 15:37:16 UTC
 TIMEOUT_KEY = "meeting-timeout:" + HELD_DAY
+LAYOUT_DAY = "2026-11-14"
+LAYOUT_AT = 1798283536  # 2026-12-26 11:12:16 UTC
+LAYOUT_KEY = "meeting-layout:" + LAYOUT_DAY
+LAYOUT_ERROR = "PUBLIC_RESULTS_LAYOUT_DRIFT"
 
 
 def result_day(url):
@@ -276,35 +280,114 @@ class RacingStore(ResultsStore):
                 (day,),
             )
 
+    @staticmethod
+    def layout_receipt(db):
+        rows = db.execute(
+            """SELECT a.id,a.url,r.remote_id FROM racing_attempts a
+               JOIN racing_remote_requests r ON r.local_id=a.id
+               JOIN racing_queue q ON q.day=? AND q.venue='ST'
+               WHERE a.state='held' AND a.bytes=? AND a.error=?
+                 AND a.at>=? AND a.at<? AND q.state='held' AND q.error=a.error""",
+            (LAYOUT_DAY, MAX_PAGE, LAYOUT_ERROR, LAYOUT_AT, LAYOUT_AT + 1),
+        ).fetchall()
+        if len(rows) != 1:
+            return None
+        parts = urlsplit(result_url(rows[0]["url"]))
+        if parts.path != "/en-us/local/information/localresults" or {
+            k.lower(): v
+            for k, v in parse_qs(parts.query, keep_blank_values=True).items()
+        } != {"racedate": ["2026/11/14"], "racecourse": ["ST"], "raceno": ["6"]}:
+            return None
+        return rows[0]
+
+    def scoped_receipts(self, db):
+        timeout = self.isolated_timeout(db)
+        marker = db.execute(
+            "SELECT value FROM racing_control WHERE key=?", (LAYOUT_KEY,)
+        ).fetchone()
+        if not marker:
+            return timeout, None
+        layout = self.layout_receipt(db)
+        if not timeout or not layout or layout["remote_id"] != marker[0]:
+            raise RacingRejected("RACING_LAYOUT_EVIDENCE_CHANGED")
+        return timeout, layout
+
+    @staticmethod
+    def other_hold(db, timeout, layout):
+        return db.execute(
+            """SELECT state,error FROM racing_attempts
+               WHERE state IN ('reserved','held','unknown')
+                 AND id IS NOT ? AND id IS NOT ? ORDER BY id DESC LIMIT 1""",
+            (timeout["id"] if timeout else None, layout["id"] if layout else None),
+        ).fetchone()
+
+    def isolate_layout(self, attempt, day):
+        # A second, independently scoped exception. Neither ledger settles a
+        # request or changes any meeting or publication to apply this action.
+        if type(attempt) is not int or day != LAYOUT_DAY:
+            raise RacingRejected("RACING_LAYOUT_NOT_APPROVED")
+        with self.collector_lock(), self.connect() as db:
+
+            def evidence():
+                timeout, prior = self.scoped_receipts(db)
+                layout = self.layout_receipt(db)
+                if (
+                    not timeout
+                    or not layout
+                    or layout["id"] != attempt
+                    or self.other_hold(db, timeout, layout)
+                ):
+                    raise RacingRejected("RACING_LAYOUT_MISMATCH")
+                return timeout, layout, prior
+
+            timeout, layout, prior = evidence()
+            ack = self.admission(
+                {
+                    "action": "isolate_layout",
+                    "id": layout["remote_id"],
+                    "isolationId": timeout["remote_id"],
+                    "meetingDay": day,
+                }
+            )
+            if ack != {"isolated": True}:
+                raise RacingRejected("RACING_LAYOUT_NOT_CONFIRMED")
+            db.execute("BEGIN IMMEDIATE")
+            if evidence() != (timeout, layout, prior):
+                raise RacingRejected("RACING_LAYOUT_EVIDENCE_CHANGED")
+            if not prior:
+                db.execute(
+                    "INSERT INTO racing_control VALUES(?,?)",
+                    (LAYOUT_KEY, layout["remote_id"]),
+                )
+
     def check_source_hold(self, db, url):
-        row = self.isolated_timeout(db)
+        row, layout = self.scoped_receipts(db)
         if not row:
             return super().check_source_hold(db, url)
         # result_day also rejects calendar, profile and unrelated source routes.
         day = result_day(url)
         args = {k.lower(): v[0] for k, v in parse_qs(urlsplit(url).query).items()}
         if (
-            day == HELD_DAY
+            day in {HELD_DAY, LAYOUT_DAY}
             or day >= datetime.now(timezone.utc).date().isoformat()
             or not db.execute(
                 "SELECT 1 FROM racing_queue WHERE day=? AND venue=? AND state IN ('pending','partial','refresh')",
                 (day, args.get("racecourse")),
             ).fetchone()
-            or db.execute(
-                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','held','unknown') AND id<>?",
-                (row["id"],),
-            ).fetchone()
+            or self.other_hold(db, row, layout)
         ):
             raise RacingRejected("DEVELOPMENT_SOURCE_HELD")
 
     def reserve(self, url):
         with self.connect() as db:
-            row = self.isolated_timeout(db)
+            row, layout = self.scoped_receipts(db)
             scope = (
                 {"isolationId": row["remote_id"], "meetingDay": result_day(url)}
                 if row
                 else {}
             )
+            if layout:
+                scope["layoutId"] = layout["remote_id"]
         local = super().reserve(url)
         if os.environ.get("MCP_HK_EDGE_MODE") != "true":
             return local
@@ -434,6 +517,11 @@ class RacingStore(ResultsStore):
 
     def reconcile_parser_fix(self, attempt, parser_sha256):
         with self.connect() as db:
+            if db.execute(
+                "SELECT 1 FROM racing_attempts WHERE id=? AND at>=? AND at<? AND error=?",
+                (attempt, LAYOUT_AT, LAYOUT_AT + 1, LAYOUT_ERROR),
+            ).fetchone():
+                raise RacingRejected("RACING_MEETING_ON_HOLD")
             remote = db.execute(
                 "SELECT r.remote_id,a.error,a.bytes,a.url,a.state FROM racing_remote_requests r JOIN racing_attempts a ON a.id=r.local_id WHERE r.local_id=?",
                 (attempt,),
@@ -483,13 +571,10 @@ class RacingStore(ResultsStore):
             # A shared stop is not a failure of the next queued meeting.
             # Leave every job intact until the owning attempt is reconciled.
             try:
-                isolation = self.isolated_timeout(db)
-            except RacingRejected:
-                return {"state": "held", "code": "RACING_TIMEOUT_EVIDENCE_CHANGED"}
-            if db.execute(
-                "SELECT 1 FROM racing_attempts WHERE state IN ('reserved','unknown','held') AND id<>? LIMIT 1",
-                (isolation["id"] if isolation else -1,),
-            ).fetchone():
+                timeout, layout = self.scoped_receipts(db)
+            except RacingRejected as exc:
+                return {"state": "held", "code": str(exc)}
+            if self.other_hold(db, timeout, layout):
                 return {"state": "held", "code": "RACING_SOURCE_HELD"}
             values = dict(
                 db.execute(
@@ -508,6 +593,8 @@ class RacingStore(ResultsStore):
 
     def publish(self, payload):
         payload = dict(validate_snapshot(payload))
+        if payload["meeting"]["date"] == LAYOUT_DAY:
+            raise RacingRejected("RACING_MEETING_ON_HOLD")
         if payload["meeting"]["date"] == HELD_DAY:
             with self.connect() as db:
                 if self.timeout_receipt(db):
@@ -624,6 +711,8 @@ class RacingStore(ResultsStore):
         ):
             raise RacingRejected("RACING_INDEPENDENT_RESTORE_REQUIRED")
         source = self.raw(version)
+        if source["meeting"]["date"] in {HELD_DAY, LAYOUT_DAY}:
+            raise RacingRejected("RACING_MEETING_ON_HOLD")
         other = restored.raw(version)
         if source != other or self.fingerprint() != restored.fingerprint():
             raise RacingRejected("RACING_RESTORE_MISMATCH")
@@ -674,6 +763,8 @@ class RacingStore(ResultsStore):
 
     def import_bundle(self, bundle):
         snapshot = dict(bundle["snapshot"])
+        if snapshot.get("meeting", {}).get("date") in {LAYOUT_DAY, HELD_DAY}:
+            raise RacingRejected("RACING_MEETING_ON_HOLD")
         version = snapshot.pop("version")
         if version != "private-results-v1-" + checksum(snapshot):
             raise RacingRejected("RACING_IMPORT_CHECKSUM")
@@ -727,7 +818,10 @@ class RacingStore(ResultsStore):
             db.execute("BEGIN IMMEDIATE")
             for m in meetings:
                 meeting(m["date"], m["venue"])
-                if refresh and m["date"] == HELD_DAY and self.timeout_receipt(db):
+                if refresh and (
+                    m["date"] == LAYOUT_DAY
+                    or (m["date"] == HELD_DAY and self.timeout_receipt(db))
+                ):
                     raise RacingRejected("RACING_MEETING_ON_HOLD")
                 if date.fromisoformat(m["date"]) > datetime.now(timezone.utc).date():
                     raise RacingRejected("COMPLETED_PAST_MEETING_REQUIRED")

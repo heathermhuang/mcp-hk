@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {maintenanceResponse, maintenanceRuntimeReady, EXPECTED_PACKING, EXPECTED_REVIEW_POLICY, scheduledMaintenance, enqueueScheduled, nextScheduled, settleScheduled, scheduledStatus} from './maintenance.ts';
+import {maintenanceResponse, maintenanceRuntimeReady, EXPECTED_RACING_POLICY, EXPECTED_PACKING, EXPECTED_REVIEW_POLICY, scheduledMaintenance, enqueueScheduled, nextScheduled, settleScheduled, scheduledStatus} from './maintenance.ts';
 import {readFileSync} from 'node:fs';
 import {safeOperationError} from './backup.ts';
 const redact=error=>safeOperationError(error,'test-token');
@@ -19,7 +19,10 @@ test('failed operations are structured and redact credentials; success receipts 
 
 test('maintenance requires the matching runtime policy and the Python/Worker contract stays aligned',()=>{
   assert.equal(maintenanceRuntimeReady({status:'ok',sourceReviewPolicy:EXPECTED_REVIEW_POLICY}),false);
-  assert.equal(maintenanceRuntimeReady({status:'ok',sourceReviewPolicy:EXPECTED_REVIEW_POLICY,checkpointPacking:EXPECTED_PACKING}),true);
+  assert.equal(maintenanceRuntimeReady({status:'ok',sourceReviewPolicy:EXPECTED_REVIEW_POLICY,checkpointPacking:EXPECTED_PACKING}),false);
+  assert.equal(maintenanceRuntimeReady({status:'ok',sourceReviewPolicy:EXPECTED_REVIEW_POLICY,checkpointPacking:EXPECTED_PACKING,racingQueuePolicy:EXPECTED_RACING_POLICY}),true);
+  const api=readFileSync(new URL('../../src/mcp_open_data_hk/api.py',import.meta.url),'utf8');
+  assert.ok(api.includes('"racingQueuePolicy": "' + EXPECTED_RACING_POLICY + '"'));
   const packing=readFileSync(new URL('../../src/mcp_open_data_hk/operations.py',import.meta.url),'utf8');
   assert.ok(packing.includes('CHECKPOINT_PACKING = "' + EXPECTED_PACKING + '"'));
   assert.equal(maintenanceRuntimeReady({status:'ok',sourceReviewPolicy:'source-review-1'}),false);
