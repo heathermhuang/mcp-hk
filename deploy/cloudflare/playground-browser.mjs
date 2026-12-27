@@ -28,7 +28,7 @@ await context.route('**/api/v1/**',async route=>{
  const req=route.request(),u=new URL(req.url()),path=u.pathname,q=u.searchParams,body=req.postDataJSON();calls.push({path,query:Object.fromEntries(q),body});
  const reply=(value,status=200)=>route.fulfill({status,contentType:'application/json',body:typeof value==='string'?value:JSON.stringify(value)});
  if(path==='/api/v1/catalogue/datasets')return reply({items:[{id:source.datasetId,title:'Fixture topic',resourceSummary:{total:2}}],total:1,nextOffset:null});
- if(path==='/api/v1/resources')return reply({items:[source,{...source,id:'blocked',validation:{status:'restricted',reason:'ACCESS_RESTRICTED'}}],total:2,nextOffset:null});
+ if(path==='/api/v1/resources')return reply({items:[source,{...source,id:'blocked',validation:{status:'restricted',reason:'ACCESS_RESTRICTED'}},{...source,id:'feed',format:'XML',validation:{status:'queryable',recordScope:'feed_only',recordCount:null},alternateFormat:{format:'JSON',resourceId:source.id,recordCount:24}}],total:3,nextOffset:null});
  if(path.endsWith('/schema')){if(selectorMode==='layer'&&body?.layer==null)return reply({resource:source,selectionRequired:'layer',layers:[{id:0,name:'Districts'},{id:1,name:'Building locations'}]});if(selectorMode==='parameters'&&!body?.parameters?.route)return reply({resource:source,selectionRequired:'parameters',parameters:['route']});if(selectorMode==='path'&&!body?.recordPath)return reply({...genericBase,schema:{...schema,scope:'source_response_object',availableRecordPaths:['districts','schools']}});if(sheets&&!body?.sheet)return reply({resource:source,selectionRequired:'sheet',sheets:['2024','2025']});return reply({...genericBase,schema:{...schema,...(sheets?{availableSheets:['2024','2025']}:{}),...(documentMode?{scope:'document_pages'}:{}),...(live?{transport:{operation:'arrivals',requiredParameters:[],cacheTTLSeconds:.5,sourceTimestamp:new Date().toISOString()}}:{})}});}
  if(path.endsWith('/query')){if(busy)return route.fulfill({status:503,headers:{'retry-after':'1'},json:{error:{code:'RESOURCE_BUSY',message:'busy fixture'}}});if(slow)await new Promise(r=>setTimeout(r,slowDelay));if(drift)return reply({error:{code:'RESOURCE_VERSION_CHANGED',message:'restart'}},409);return reply(generic(body,documentMode?{schema:{...schema,scope:'document_pages'}}:live?{schema:{...schema,transport:{operation:'arrivals',sourceTimestamp:new Date().toISOString(),cacheTTLSeconds:liveTTL,...(providerSeconds==null?{}:{freshUntil:Date.now()/1000+providerSeconds})}},provenance:[{...provenance[0],lastCheckedAt:Date.now()/1000}]}:{}));}
  if(path==='/api/v1/companies/notice'){if(noticeSlow)await new Promise(r=>setTimeout(r,300));return route.fulfill({body:'Source: David Webb / Webb-site. Preserve Webb attribution.',contentType:'text/plain'});}
@@ -63,6 +63,13 @@ const query=async value=>{await page.locator('#pg-domain-controls input[name=val
 try{
  await open('catalogue');assert.equal(calls.length,0,'idle shell performs no API fan-out');
  await page.locator('#pg-topic').fill('Fixture');await page.locator('#pg-search button').click();await page.locator('#pg-discovery-results button').first().click();await page.waitForSelector('#pg-source-choices button');assert.equal(await page.locator('#pg-source-choices button:disabled').count(),1);assert.equal(calls.filter(c=>c.path.endsWith('/query')).length,0);await page.locator('#pg-source-choices button:enabled').first().click();await ready();receipts.push('discovery to deliberate source selection, with restricted explanation');
+ await open('catalogue');await page.locator('#pg-topic').fill('Fixture');await page.locator('#pg-search button').click();
+ await page.locator('#pg-discovery-results button').first().click();
+ const alternate=page.locator('#pg-source-choices button').filter({hasText:/Use JSON|選用 JSON/});
+ await alternate.waitFor();assert.match(await page.locator('#pg-source-choices').innerText(),/entry count|記錄數量/);
+ await alternate.click();await ready();
+ assert.ok(calls.some(c=>c.path==='/api/v1/resources/fixture/schema'));
+ assert.ok(!calls.some(c=>c.path.startsWith('/api/v1/resources/feed/')));
  await open('catalogue',{dataset:source.datasetId,resource:source.id});await ready();
  assert.equal(await page.locator('#pg-table tbody tr').count(),20);assert.ok((await page.locator('#pg-table').innerText()).includes('9007199254740993'));assert.equal(await page.locator('#pg-table img').count(),0);
  const reads=()=>calls.filter(c=>c.path.endsWith('/query')).length,before=reads();

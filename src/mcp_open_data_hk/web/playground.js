@@ -152,6 +152,18 @@ async function showResources(dataset,offset=0){
       box.append(node('p',[row.language, row.referencePeriod,alias?.inLanguage||alias?.language,row.format,MhkI18n.t(status),row.validation?.reason].filter(Boolean).join(' · ')),safeLink(row.url,t('Original')));
       if(row.validation?.freshness?.lastValidatedAt)box.append(node('p',t('Checked')+': '+MhkI18n.date(row.validation.freshness.lastValidatedAt)));
       if(blocked)box.append(node('p',t('Blocked')));else if(status!=='queryable'&&status!=='document')box.append(node('p',t('Pending')));
+      if(row.validation?.recordScope==='feed_only') box.append(node('p',locale()==='zh-Hant'
+        ? '只核實了資料流，尚未核實記錄數量。'
+        : 'Only the feed was verified. Its entry count is still unknown.'));
+      const alt=row.alternateFormat;
+      if(alt){
+        const label=locale()==='zh-Hant'
+          ? '相同篩選條件的 '+alt.format+' 格式 · '+alt.recordCount+' 筆記錄'
+          : 'Same filters in '+alt.format+' · '+alt.recordCount+' records';
+        box.append(node('p',label),button(locale()==='zh-Hant'?'選用 '+alt.format:'Use '+alt.format,()=>{
+          draft.resource=alt.resourceId;resource=null;choiceData={};draft.filters=[];draft.columns=[];draft.view={type:'table'};draft.selectors={};inspect();
+        }));
+      }
       target.append(box);
     }
     if(offset)target.append(button(t('Previous'),()=>showResources(dataset,Math.max(0,offset-20))));if(p.nextOffset!=null)target.append(button(t('MoreSources'),()=>showResources(dataset,p.nextOffset)));

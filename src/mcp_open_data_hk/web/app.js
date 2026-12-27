@@ -18,6 +18,46 @@
     const {fetchPublicJson} = await import('./http.js');
     return fetchPublicJson(path,undefined,{signal});
   }
+  // Private configuration files only. Do not put an ID in a CLI command,
+  // URL, analytics event, page text or persistent browser storage.
+  const repeat = $('#mhk-repeat');
+  function canOfferReporting() {
+    if (state.screen !== 'connect' || !['codex','cursor'].includes(clientKind)
+        || !window.isSecureContext || !window.crypto?.randomUUID || !navigator.clipboard?.writeText
+        || navigator.globalPrivacyControl === true || navigator.doNotTrack === '1'
+        || window.mhkAnalyticsDisabled) return false;
+    try {
+      if (/(?:^|;\s*)__Host-mhk_analytics=off(?:;|$)/.test(document.cookie)) return false;
+      return JSON.parse(localStorage.getItem('mhk-analytics-choice'))?.allowed !== false;
+    } catch { return false; }
+  }
+  function refreshReporting(){
+    if(!repeat)return;
+    repeat.hidden=!canOfferReporting();
+    if (repeat.hidden || repeat.dataset.reportingClient!==clientKind) {
+      repeat.open=false;
+      $('#mhk-repeat-status').textContent='';
+    }
+    repeat.dataset.reportingClient=clientKind;
+  }
+  $('#mhk-repeat-copy')?.addEventListener('click',async()=>{
+    if(!repeat?.open || !canOfferReporting())return refreshReporting();
+    const status=$('#mhk-repeat-status');
+    try {
+      const id=crypto.randomUUID();
+      let config=$('#mhk-install').textContent;
+      if(clientKind==='codex') config+='\nhttp_headers = { "X-Mcp-Usage-Installation" = "'+id+'" }';
+      else {
+        const parsed=JSON.parse(config);
+        parsed.mcpServers['mcp.hk'].headers={'X-Mcp-Usage-Installation':id};
+        config=JSON.stringify(parsed,null,2);
+      }
+      await navigator.clipboard.writeText(config);
+      status.textContent=MhkI18n.t('repeatCopied');
+    } catch { status.textContent=MhkI18n.t('repeatFailed'); }
+  });
+  window.addEventListener('storage',refreshReporting);
+  window.addEventListener('mhk:privacy',refreshReporting);
   function render() {
     root.querySelectorAll('[data-page]').forEach(e => e.hidden = e.dataset.page !== state.screen);
     root.querySelectorAll('[data-screen]').forEach(e => { if (e.dataset.screen === state.screen) e.setAttribute('aria-current', 'page'); else e.removeAttribute('aria-current'); });
@@ -30,6 +70,7 @@
     $('[data-dynamic=endpoint]').textContent = endpoint;
     const examples = {codex: `[mcp_servers."mcp.hk"]\nurl = "${endpoint}"\nstartup_timeout_sec = 120`, claude: `claude mcp add --transport http mcp-hk ${endpoint}`, other: 'https://mcp.hk/mcp', cursor: JSON.stringify({mcpServers: {'mcp.hk': {url: endpoint}}}, null, 2)};
     $('#mhk-install').textContent = examples[clientKind];
+    refreshReporting();
     $('#mhk-client-help').textContent = MhkI18n.t('help_' + clientKind);
     root.querySelectorAll('[data-client]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.client === clientKind)));
     $('#mhk-radius').value = String(state.radius);

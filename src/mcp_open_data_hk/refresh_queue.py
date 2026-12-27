@@ -124,7 +124,7 @@ class RefreshQueue:
                 f"""
                 WITH eligible AS (
                   SELECT r.id,p.interval,c.status,p.next_due,
-                         CASE WHEN c.status='unavailable' AND c.reason='SOURCE_UNAVAILABLE'
+                         CASE WHEN c.status='unavailable' AND c.reason IN ('SOURCE_UNAVAILABLE','SOURCE_HTTP_ERROR')
                                    AND c.validated IS NULL AND p.failures>=7
                                    AND r.dataset GLOB 'legco-*'
                               THEN CASE WHEN legco_host(r.payload) THEN r.dataset END
@@ -242,6 +242,7 @@ class RefreshQueue:
         transport_failures = Counter()
         legco_outcomes = Counter()
         issuer_hints = Counter()
+        legco_failures = Counter()
 
         async def inspect(row):
             nonlocal attempted, failures, deferred, budget_exhausted
@@ -286,6 +287,23 @@ class RefreshQueue:
                 failures += 1
                 error = exc.code
                 category = getattr(exc, "transport_category", None)
+                if row["host"] == "app.legco.gov.hk":
+                    status = getattr(exc, "upstream_status", None)
+                    if type(status) is int and 400 <= status <= 599:
+                        legco_failures[f"http_{status}"] += 1
+                    elif error == "SOURCE_TOO_LARGE":
+                        legco_failures["size_limit"] += 1
+                    elif category in (
+                        "timeout",
+                        "dns",
+                        "tls",
+                        "connection",
+                        "download",
+                        "tls_certificate",
+                    ):
+                        legco_failures[category] += 1
+                    else:
+                        legco_failures["other"] += 1
                 if error == "SOURCE_UNAVAILABLE" and category in (
                     "dns",
                     "tls_certificate",
@@ -394,6 +412,7 @@ class RefreshQueue:
                 "at": time.time(),
                 "outcomes": dict(legco_outcomes),
                 "issuerHints": dict(issuer_hints),
+                "failureKinds": dict(legco_failures),
             }
         await asyncio.to_thread(self.record_receipt, receipt)
         return receipt

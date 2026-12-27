@@ -6,6 +6,12 @@ const browser=await chromium.launch({headless:true,...(process.env.MCP_HK_CHROME
 try{
   for(const width of [390,1280])for(const lang of ['en','zh-Hant']){
     const context=await browser.newContext({viewport:{width,height:900},permissions:['clipboard-read','clipboard-write']});
+    // Keep generated private settings off the real clipboard and test logs.
+    await context.addInitScript(()=>{
+      if(location.pathname==='/connect'){
+        Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copied=value;}}});
+      }
+    });
     const page=await context.newPage(),errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await context.route('https://hk.app/**',route=>route.abort());
@@ -25,6 +31,22 @@ try{
       assert.match(await page.locator('[data-i18n=connectionSuccess]').innerText(),/hk_district_statistics.*central-western/);
       assert.ok((await page.locator('#mhk-install').innerText()).includes('/mcp'));
       assert.equal(new URL(page.url()).searchParams.get('lang'),lang);
+      const optional=page.locator('#mhk-repeat');
+      assert.equal(await optional.isVisible(),['cursor','codex'].includes(client));
+      await page.locator('#mhk-copy').click();
+      assert.ok(await page.evaluate(()=>!window.copied.includes('X-Mcp-Usage-Installation')));
+      if(await optional.isVisible()){
+        await optional.locator('summary').click();
+        await page.locator('#mhk-repeat-copy').click();
+        assert.ok(await page.evaluate(()=>{
+          const field='X-Mcp-Usage-Installation', text=window.copied || '';
+          const id=text.match(/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/)?.[0];
+          return id && text.includes(field) && ![location.href,document.body.textContent,JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(v=>v.includes(id));
+        }));
+        await page.evaluate(()=>{localStorage.setItem('mhk-analytics-choice',JSON.stringify({version:1,allowed:false}));window.dispatchEvent(new Event('storage'));});
+        assert.equal(await optional.isVisible(),false);
+        await page.evaluate(()=>localStorage.removeItem('mhk-analytics-choice'));
+      }
     }
     await page.locator('[data-client=cursor]').press('Enter');
     assert.equal(new URL(page.url()).searchParams.get('client'),'cursor');

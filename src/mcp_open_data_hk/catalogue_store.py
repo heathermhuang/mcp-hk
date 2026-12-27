@@ -9,7 +9,7 @@ import uuid
 import zlib
 
 from .contracts import DomainError
-from . import capabilities, resource_selections
+from . import capabilities, resource_selections, legco
 from .spatial_profiles import profiles
 from . import transport, connected, search_ranking
 from .quality import REVISION as REVIEW_REVISION, freshness
@@ -581,6 +581,9 @@ class CatalogueStore:
             if p:
                 item["transport"] = p.describe()
                 item["validation"]["scope"] = "last_selected_route_or_stop"
+        if any(item.get("datasetId") in legco.ROUTES for item in items):
+            with self.store.connect() as db:
+                legco.annotate(db, generation, items, unpack, time.time())
         return {
             "items": items,
             "total": total,
