@@ -14,14 +14,16 @@ async function browser({stored=null,id='G-TEST123456',url='https://mcp.hk/covera
   const location=new URL(url);location.reload=()=>{reloaded=true;};
   const listeners={};
   const context=vm.createContext({document,location,navigator:{globalPrivacyControl:gpc,doNotTrack:dnt?'1':null},localStorage:{getItem:()=>saved,setItem:(k,v)=>{saved=v;}},fetch:async url=>{calls.push(url);return {ok:true,json:async()=>({googleAnalyticsId:id})};},Date,URL});
-  context.window=context;context.addEventListener=(name,fn)=>{listeners[name]=fn;};context.MhkI18n={t:key=>key,locale:'zh-Hant'};
+  context.window=context;context.Event=Event;context.dispatchEvent=event=>listeners[event.type]?.(event);context.addEventListener=(name,fn)=>{listeners[name]=fn;};context.MhkI18n={t:key=>key,locale:'zh-Hant'};
   vm.runInContext(readFileSync(new URL('../../src/mcp_open_data_hk/web/analytics.js',import.meta.url),'utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
   const dialog=body.children[0];return {context,listeners,document,initialFocus,dialog,button,head,calls,reloaded:()=>reloaded,saved:()=>saved,reject:dialog.children[4],accept:dialog.children[5]};
 }
 test('Google starts automatically without a choice and an explicit opt-out stops it',async()=>{
   const b=await browser();assert.equal(b.head.children.length,1);assert.ok(b.context.dataLayer);assert.equal(b.saved(),null);assert.deepEqual(b.calls,['/assets/site-config.json']);assert.equal(b.dialog.open,false);assert.equal(b.dialog.children[2].textContent,'analyticsAutomatic');
-  b.reject.listeners.click();assert.equal(b.context['ga-disable-G-TEST123456'],true);assert.equal(JSON.parse(b.saved()).allowed,false);
+  let optedOut=false;
+  b.context.addEventListener('mhk:privacy',()=>{optedOut=b.context.mhkAnalyticsDisabled;});
+  b.reject.listeners.click();assert.equal(optedOut,true);assert.equal(b.context['ga-disable-G-TEST123456'],true);assert.equal(JSON.parse(b.saved()).allowed,false);
   b.button.listeners.click();assert.equal(b.dialog.open,true);assert.equal(b.dialog.modal,true);
 });
 test('automatic collection sends sanitized page views without search, fragment or advertising consent',async()=>{

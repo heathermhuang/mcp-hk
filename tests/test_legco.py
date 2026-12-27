@@ -228,3 +228,16 @@ async def test_existing_http_errors_also_rotate_and_do_not_disclose_details(sour
     assert result["lastLegcoReview"]["failureKinds"] == {"http_502": 1}
     assert "private detail" not in str(result)
     assert selection[0]["id"] != queue.due(3, time.time())[0]["id"]
+
+
+def test_membership_leading_separator_keeps_distinct_expansion_parameters():
+    from mcp_open_data_hk.legco import selection
+
+    url = "https://app.legco.gov.hk/ScheduleDB/odata/Tmembership?&expand=Tcommittee&$filter=Tcommittee/term_id+eq+5&$format=xml"
+    source = dict(XML, datasetId="legco-refdb-reference-database", url=url)
+    assert selection(source)
+    assert selection(source) != selection(
+        dict(source, url=url.replace("expand=", "$expand="))
+    )
+    assert source["url"] == url
+    assert selection(dict(source, url=url + "&$format=xml")) is None

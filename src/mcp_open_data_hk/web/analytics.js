@@ -50,7 +50,7 @@
     if (allowed) start();
     else { if (id) window['ga-disable-'+id]=true; removeCookies(); }
     window.mhkAnalyticsDisabled=!allowed;
-    window.dispatchEvent(new Event('mhk:privacy'));
+    window.dispatchEvent?.(new Event('mhk:privacy'));
     dialog.close(); render();
     if (!allowed && loaded) location.reload();
   }

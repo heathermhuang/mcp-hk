@@ -49,7 +49,9 @@ def selection(resource):
         ):
             return None
         pairs = parse_qsl(
-            u.query,
+            # Four membership feeds start with an empty separator. Leave the
+            # requested URL and the distinction between expand and $expand intact.
+            u.query.removeprefix("&"),
             keep_blank_values=True,
             strict_parsing=True,
             errors="strict",
