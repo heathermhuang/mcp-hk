@@ -357,13 +357,42 @@ def lenders(body, file):
     return output
 
 
-def address(body, scope, brn):
+def registry_json(body):
+    """An exact result cannot rely on a last-key-wins interpretation."""
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate registry field")
+        return obj
+
+    def invalid_constant(_):
+        raise ValueError("Invalid registry constant")
+
+    return json.loads(body, object_pairs_hook=unique, parse_constant=invalid_constant)
+
+
+def address(body, scope, brn, *, evidence=None):
     identifier(brn)
     try:
-        rows = json.loads(body)
-    except (ValueError, UnicodeError) as exc:
+        rows = registry_json(body)
+    except (ValueError, RecursionError) as exc:
         raise SourceRejected("INVALID_ADDRESS_JSON") from exc
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        if evidence is not None:
+            if isinstance(rows, list):
+                evidence["addressShape"] = {
+                    "kind": "list",
+                    "rows": len(rows),
+                    "exactBrnRows": sum(
+                        isinstance(r, dict) and r.get("Brn") == brn for r in rows
+                    ),
+                    "identicalRows": len(rows) > 1 and all(r == rows[0] for r in rows),
+                }
+            else:
+                evidence["addressShape"] = {
+                    "kind": "object" if isinstance(rows, dict) else "scalar"
+                }
         raise SourceRejected("ADDRESS_NO_MATCH_OR_PARTIAL")
     row = rows[0]
     field = (

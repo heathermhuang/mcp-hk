@@ -1,16 +1,20 @@
 """Read only the inventoried LegCo OData feeds. No link traversal."""
 
+import io
 import json
 import re
+from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 from xml.etree.ElementTree import ParseError
 
+import ijson
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from .resource_formats import MAX_ROWS, invalid, parse
 
 REVISION = "legco-atom-1"
+JSON_REVISION = "legco-json-1"
 ATOM = "{http://www.w3.org/2005/Atom}"
 DATA = "{http://schemas.microsoft.com/ado/2007/08/dataservices}"
 META = "{http://schemas.microsoft.com/ado/2007/08/dataservices/metadata}"
@@ -70,6 +74,53 @@ def selection(resource):
 
 def atom(resource):
     return resource.get("format") == "XML" and selection(resource) is not None
+
+
+def check_json(body):
+    """Inspect the complete local transfer without retaining rows or following links."""
+    count = 0
+    declared = None
+    found = False
+    with body.open("rb") if isinstance(body, Path) else io.BytesIO(body) as stream:
+        if stream.read(3) != b"\xef\xbb\xbf":
+            stream.seek(0)
+        keys = []
+        for prefix, event, value in ijson.parse(stream):
+            if not keys and event != "start_map":
+                invalid("Expected LegCo envelope", "INCOMPLETE_SOURCE")
+            if event == "map_key":
+                if (
+                    value in keys[-1]
+                    or value in {"odata.nextLink", "@nextLink", "__next"}
+                    or value.endswith("@nextLink")
+                    or value.endswith("@odata.nextLink")
+                ):
+                    invalid(
+                        "Ambiguous or paginated LegCo response", "INCOMPLETE_SOURCE"
+                    )
+                keys[-1].add(value)
+                if len(keys[-1]) > 1000:
+                    invalid("LegCo field budget exceeded", "SOURCE_TOO_COMPLEX")
+            elif event in {"start_map", "start_array"}:
+                keys.append(set())
+                if len(keys) > 30:
+                    invalid("LegCo nesting budget exceeded", "SOURCE_TOO_COMPLEX")
+            elif event in {"end_map", "end_array"}:
+                keys.pop()
+                continue
+            if prefix == "value" and event == "start_array" and len(keys) == 2:
+                found = True
+            elif prefix == "value.item" and event != "map_key":
+                if event != "start_map":
+                    invalid("Expected LegCo record", "INCOMPLETE_SOURCE")
+                count += 1
+            elif prefix in {"@odata.count", "odata.count", "@count"}:
+                if declared is not None or not re.fullmatch("[0-9]{1,15}", str(value)):
+                    invalid("Ambiguous LegCo count", "INCOMPLETE_SOURCE")
+                declared = int(value)
+    if not found or (declared is not None and declared != count):
+        invalid("LegCo record count mismatch", "INCOMPLETE_SOURCE")
+    return count
 
 
 def _one(e, tag):
@@ -169,6 +220,7 @@ def annotate(db, generation, items, unpack, now):
     for dataset in datasets:
         candidates = {}
         entries = set()
+        checked_json = set()
         # Include formats outside this page. Never treat the old feed-level
         # check or a selected subpath as a verified count of default entries.
         for row in db.execute(
@@ -196,6 +248,8 @@ def annotate(db, generation, items, unpack, now):
                 entries.add(row["id"])
             elif schema.get("recordPath") != "value":
                 continue
+            elif schema.get("legcoEnvelope") == JSON_REVISION:
+                checked_json.add(row["id"])
             candidates.setdefault(key, []).append(
                 (row["id"], resource["format"], row["validated"], row["rows"])
             )
@@ -216,6 +270,9 @@ def annotate(db, generation, items, unpack, now):
                 check["recordScope"] = "feed_only"
             elif atom(item) and item["id"] in entries:
                 check["recordScope"] = "atom_entries"
+            elif item["format"] == "JSON" and check["status"] == "queryable":
+                check["recordScope"] = "json_response"
+                check["paginationChecked"] = item["id"] in checked_json
             if not legacy and check["status"] not in (
                 "capacity_limited",
                 "unavailable",
@@ -235,4 +292,5 @@ def annotate(db, generation, items, unpack, now):
                     "lastValidatedAt": at,
                     "recordCount": n,
                     "scope": "same_dataset_endpoint_and_query_except_format",
+                    "paginationChecked": fmt == "XML" or rid in checked_json,
                 }

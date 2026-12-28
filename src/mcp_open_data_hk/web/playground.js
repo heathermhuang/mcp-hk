@@ -156,6 +156,10 @@ async function showResources(dataset,offset=0){
         ? '只核實了資料流，尚未核實記錄數量。'
         : 'Only the feed was verified. Its entry count is still unknown.'));
       const alt=row.alternateFormat;
+      if(row.validation?.paginationChecked===false || alt?.paginationChecked===false)
+        box.append(node('p',locale()==='zh-Hant'
+          ? 'JSON 記錄數量只涵蓋已讀取的回應，尚未核實是否另有分頁。'
+          : 'The JSON count covers one response. Additional pages have not been checked.'));
       if(alt){
         const label=locale()==='zh-Hant'
           ? '相同篩選條件的 '+alt.format+' 格式 · '+alt.recordCount+' 筆記錄'

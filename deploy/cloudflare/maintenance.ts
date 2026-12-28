@@ -1,4 +1,4 @@
-export const EXPECTED_REVIEW_POLICY = 'source-review-19';
+export const EXPECTED_REVIEW_POLICY = 'source-review-20';
 export const EXPECTED_RACING_POLICY = 'scoped-holds-4';
 export const EXPECTED_PACKING = 'fixed-schema-v1';
 export function maintenanceRuntimeReady(value: unknown): boolean {
