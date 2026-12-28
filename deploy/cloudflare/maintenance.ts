@@ -87,7 +87,18 @@ export async function commitMaintenance(
         elapsedMs:Math.max(0,end-progress.startedAt),
         phases:phaseDurations(progress,end),
       };
-      await txn.put('maintenanceStatus',{...receipt,timing});
+      const triggerPack=progress.triggerPack;
+      await txn.put('maintenanceStatus',{...receipt,timing,...(triggerPack ? {triggerPack} : {})});
+      // Only a caller loss needs an additional history update. Do not copy
+      // response details, internal keys, or a later job's result.
+      if(progress.deliveryLost && triggerPack){
+        const rows=await txn.get<DeliveryFailure[]>('scheduleDeliveryFailures') || [];
+        const row=rows.find(r=>r.scheduledAt===progress.scheduledAt && r.pack===triggerPack);
+        if(row){
+          row.completion={status:receipt.status,elapsedMs:timing.elapsedMs};
+          await txn.put('scheduleDeliveryFailures',rows);
+        }
+      }
     } else {
       await txn.put('maintenanceStatus',receipt);
     }
@@ -190,7 +201,7 @@ export async function runScheduledTick(
 type Phase = 'select' | 'container' | 'checkpoint' | 'backup' | 'racing' | 'overview' | 'cleanup';
 type Progress = {
   pack:string; phase:Phase; startedAt:number; leaseUntil:number;
-  scheduledAt?:number; phaseStartedAt?:number; phases?:Partial<Record<Phase,number>>;
+  scheduledAt?:number; triggerPack?:string; deliveryLost?:boolean; phaseStartedAt?:number; phases?:Partial<Record<Phase,number>>;
 };
 
 function phaseDurations(progress:Progress,now:number){
@@ -208,7 +219,7 @@ export function maintenanceFailure(response: Response) {
 
 // The deadline doubles as the ownership token. A terminated invocation cannot
 // run a catch/finally block. Preserve its last confirmed phase on the next claim.
-export async function claimMaintenance(storage: DurableObjectStorage, pack: string, scheduledAt?:number) {
+export async function claimMaintenance(storage: DurableObjectStorage, pack: string, scheduledAt?:number, triggerPack?:string) {
   return storage.transaction(async txn => {
     const startedAt = Date.now();
     if ((await txn.get<number>('maintenanceLease') || 0) > startedAt) throw Error('Maintenance already running');
@@ -225,7 +236,7 @@ export async function claimMaintenance(storage: DurableObjectStorage, pack: stri
     const leaseUntil = startedAt + 15 * 60000;
     await txn.delete('seedOwner');
     await txn.put('maintenanceLease', leaseUntil);
-    await txn.put('maintenanceProgress', {pack, phase:'select', startedAt, leaseUntil, ...(scheduledAt!==undefined ? {scheduledAt} : {})});
+    await txn.put('maintenanceProgress', {pack, phase:'select', startedAt, leaseUntil, ...(scheduledAt!==undefined ? {scheduledAt} : {}),...(triggerPack ? {triggerPack} : {})});
     return leaseUntil;
   });
 }
@@ -255,6 +266,7 @@ export async function finishMaintenance(storage: DurableObjectStorage, leaseUnti
 export type DeliveryFailure = {
   pack:string; scheduledAt:number; elapsedMs:number;
   retryable:boolean; overloaded:boolean; remote:boolean;
+  completion?:{status:'success'|'failed'|'unknown';elapsedMs:number};
 };
 
 type ScheduledControllerStub = {
@@ -292,9 +304,20 @@ export async function recordDeliveryFailure(storage:DurableObjectStorage, entry:
     if(rows.some(row=>row.pack===entry.pack && row.scheduledAt===entry.scheduledAt)) return;
     const progress=await txn.get<Progress>('maintenanceProgress');
     // A failure receipt can arrive after another job has taken ownership.
-    const observed=progress?.scheduledAt===entry.scheduledAt && progress?.phaseStartedAt!==undefined
-      ? {...entry,phase:progress.phase,phaseElapsedMs:Math.max(0,Date.now()-progress.phaseStartedAt)}
-      : entry;
+    const {pack,scheduledAt,elapsedMs,retryable,overloaded,remote}=entry;
+    const observed:DeliveryFailure & {phase?:Phase;phaseElapsedMs?:number}=
+      {pack,scheduledAt,elapsedMs,retryable,overloaded,remote};
+    if(progress?.scheduledAt===scheduledAt && (!progress.triggerPack || progress.triggerPack===pack)){
+      observed.phase=progress.phase;
+      observed.phaseElapsedMs=Math.max(0,Date.now()-(progress.phaseStartedAt??progress.startedAt));
+      if(progress.triggerPack)await txn.put('maintenanceProgress',{...progress,deliveryLost:true});
+    }
+    // A commit can beat the fresh connection, even before lease release.
+    const last=await txn.get<{triggerPack?:string;status:'success'|'failed'|'unknown';
+      timing?:{scheduledAt:number;elapsedMs:number}}>('maintenanceStatus');
+    if(last?.triggerPack===pack && last.timing?.scheduledAt===scheduledAt){
+      observed.completion={status:last.status,elapsedMs:last.timing.elapsedMs};
+    }
     await txn.put('scheduleDeliveryFailures',[observed,...rows.slice(0,19)]);
   });
 }
@@ -315,4 +338,28 @@ export async function scheduledReview(
   }
   await beforeCheckpoint();
   return request('/__ops/backup',ticket);
+}
+
+// Keep the existing failure-report RPC open for the one task it observed.
+// This object is instance-local. After a reset there is nothing to join;
+// persisted progress and the original lease remain the sole authority.
+export class ScheduledOwners {
+  private readonly running=new Map<string,Promise<void>>();
+
+  async run<T>(pack:string,at:number,dispatch:()=>Promise<T>):Promise<T>{
+    const key=pack+':'+at;
+    if(this.running.has(key))throw Error('Duplicate scheduled owner');
+    const task=Promise.resolve().then(dispatch);
+    this.running.set(key,task.then(()=>undefined,()=>undefined));
+    try{return await task;}
+    finally{this.running.delete(key);}
+  }
+
+  async report(storage:DurableObjectStorage,entry:DeliveryFailure){
+    const original=this.running.get(entry.pack+':'+entry.scheduledAt);
+    await recordDeliveryFailure(storage,entry);
+    // Await only. No new invocation, lease change or retry. The caller
+    // still propagates the first error regardless of controller outcome.
+    if(original)await original;
+  }
 }
