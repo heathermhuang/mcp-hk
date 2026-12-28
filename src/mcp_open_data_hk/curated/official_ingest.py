@@ -2,7 +2,6 @@
 
 import argparse
 from collections import Counter
-import json
 import os
 import resource
 import sys
@@ -29,6 +28,7 @@ from .official import (
     encoded,
     lenders,
     now,
+    registry_json,
     verify_xls,
     weekly,
 )
@@ -180,8 +180,8 @@ def registry_no_match(url, params, response, body):
     ):
         return False
     try:
-        value = json.loads(body)
-    except (ValueError, UnicodeError):
+        value = registry_json(body)
+    except (ValueError, RecursionError):
         return False
     return (
         isinstance(value, dict)
@@ -490,7 +490,25 @@ def collect_addresses(conn, collector, job_id, limit):
                 "SELECT c.capture_id,c.body,c.transform_sha256,q.latest_observation FROM curated.official_address_queue q LEFT JOIN curated.official_captures c ON c.capture_id=q.latest_capture WHERE q.entity_id=%s",
                 (entity,),
             ).fetchone()
-            parsed = address(body, scope, brn)
+            evidence = (
+                collector.checks[-1] if len(collector.checks) > check_start else {}
+            )
+            try:
+                parsed = address(body, scope, brn, evidence=evidence)
+            except SourceRejected:
+                shape = evidence.get("addressShape", {})
+                if shape.get("rows", 0) > 1 and shape["exactBrnRows"] == shape["rows"]:
+                    # Keep only in-scope rejected bytes for offline investigation.
+                    # save_capture re-raises the same parser rejection before staging.
+                    save_capture(
+                        conn,
+                        "address:" + entity,
+                        url,
+                        body,
+                        headers,
+                        parser=lambda b: address(b, scope, brn),
+                    )
+                raise
             unchanged = (
                 previous
                 and previous["capture_id"]

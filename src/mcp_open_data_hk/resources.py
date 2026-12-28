@@ -930,7 +930,13 @@ class Resources:
             # An envelope hash or ETag does not establish parsed entry rows.
             key = hashlib.sha256((legco.REVISION + ":" + key).encode()).hexdigest()
         previous_key = key if resource.get("format") == "CSV" else None
-        if previous_key:
+        json_reader = (
+            resource.get("format") == "JSON" and legco.selection(resource) is not None
+        )
+        if json_reader:
+            previous_key = key
+            key = hashlib.sha256((legco.JSON_REVISION + ":" + key).encode()).hexdigest()
+        elif previous_key:
             key = hashlib.sha256(("csv-reader-2:" + previous_key).encode()).hexdigest()
         if wind_csv.profile(resource):
             previous_key = key
@@ -1176,6 +1182,15 @@ class Resources:
                                 "API is a specification/interactive endpoint; a record adapter is required",
                                 422,
                             )
+                    if json_reader:
+                        try:
+                            legco_count = await asyncio.to_thread(
+                                legco.check_json, body
+                            )
+                        except BaseException:
+                            if isinstance(body, Path):
+                                body.unlink(missing_ok=True)
+                            raise
                     # CSDI URLs sometimes publish a JSON document behind an API label.
                     if isinstance(body, Path):
                         rows = await asyncio.to_thread(FileRows, body, fmt, record_path)
@@ -1224,6 +1239,12 @@ class Resources:
                     await asyncio.to_thread(
                         annotate_source_contract, resource, rows, schema
                     )
+                    if json_reader and record_path in ("", "value"):
+                        if legco_count != len(rows):
+                            raise DomainError(
+                                "INCOMPLETE_SOURCE", "LegCo row count mismatch", 422
+                            )
+                        schema["legcoEnvelope"] = legco.JSON_REVISION
                     qualify_observations(resource, rows, schema)
                     schema.update(extra)
                     annotate_response(resource["url"], schema, parameters)

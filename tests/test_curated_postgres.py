@@ -1906,3 +1906,55 @@ def test_admitted_address_timeout_keeps_both_charges_and_stops_before_next_claim
             ).fetchone() == {"requests": 1, "bytes": 8388608}
         finally:
             collector.close()
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_ambiguous_address_evidence_never_advances_queue(model, mixed):
+    import httpx
+    from psycopg.rows import dict_row
+    from mcp_open_data_hk.curated import official_ingest as ingest
+    from mcp_open_data_hk.curated import official_state as state
+
+    with connect(model[-1], autocommit=True, row_factory=dict_row) as conn:
+        state.migrate(conn)
+        conn.execute(
+            "INSERT INTO curated.official_address_queue(entity_id) VALUES('cr:foreign:12345678')"
+        )
+        job = state.begin_job(conn, "addresses", "2026-12-28T02:00:00Z")
+        collector = ingest.Collector(conn, request_limit=1)
+        collector.close()
+        rows = [{"Brn": "12345678"}, {"Brn": "87654321" if mixed else "12345678"}]
+        collector.client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=rows)
+            )
+        )
+        try:
+            errors = ingest.collect_addresses(conn, collector, job, 1)
+        finally:
+            collector.close()
+        assert [e["code"] for e in errors] == ["ADDRESS_NO_MATCH_OR_PARTIAL"]
+        check = conn.execute(
+            "SELECT receipt,capture_id,retry_category FROM curated.official_address_checks"
+        ).fetchone()
+        assert check["receipt"]["addressShape"] == {
+            "kind": "list",
+            "rows": 2,
+            "exactBrnRows": 1 if mixed else 2,
+            "identicalRows": not mixed,
+        }
+        assert (
+            check["capture_id"] is None and check["retry_category"] == "input_or_schema"
+        )
+        assert conn.execute(
+            "SELECT latest_capture IS NULL AND last_success IS NULL AND next_due>now()+interval '6 days' AS held FROM curated.official_address_queue"
+        ).fetchone()["held"]
+        assert not conn.execute("SELECT 1 FROM curated.official_staged").fetchone()
+        captures = conn.execute(
+            "SELECT valid,body FROM curated.official_captures"
+        ).fetchall()
+        if mixed:
+            assert not captures
+        else:
+            assert len(captures) == 1 and not captures[0]["valid"]
+            assert json.loads(bytes(captures[0]["body"])) == rows

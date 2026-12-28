@@ -355,3 +355,23 @@ def test_reparse_receipt_retains_original_source_observation_time():
         "https://www.cr.gov.hk/test", b"source", {}, [], fetched_at=stamp
     )
     assert receipt["fetchedAt"] == stamp
+
+
+def test_registry_duplicate_fields_cannot_confirm_identity_or_negative():
+    import httpx
+    from mcp_open_data_hk.curated.official_ingest import registry_no_match
+
+    body = fixture("foreign.json").replace(b'"Brn"', b'"Brn":"00000000","Brn"')
+    with pytest.raises(SourceRejected, match="INVALID_ADDRESS_JSON"):
+        address(body, "foreign", "81362310")
+    response = httpx.Response(400, headers={"content-type": "application/json"})
+    assert not registry_no_match(
+        "https://data.cr.gov.hk/cr/api/api/v1/api_builder/json/foreign/search",
+        {
+            "query[0][key1]": "Brn",
+            "query[0][key2]": "equal",
+            "query[0][key3]": "81362310",
+        },
+        response,
+        b'{"status":401,"status":400,"message":"No result found."}',
+    )

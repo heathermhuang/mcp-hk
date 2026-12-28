@@ -901,3 +901,22 @@ Treat a missing phase as unknown. Check the occurrence, committed manifest,
 restore and current lease together. A caller failure remains a failure even
 when that occurrence later commits. No new trigger, retry or polling operation
 is involved.
+
+### Address evidence and LegCo pagination, 28 December 2026
+
+The official collector rejects duplicate JSON fields in both address results and
+negative responses. The private addressShape receipt distinguishes non-list,
+empty, malformed-row and multiple-row responses using only shape and counts.
+When multiple rows all carry the exact requested BRN, the rejected capture is
+retained for offline investigation. Mixed identities retain aggregate evidence
+only. No multiple-row response advances an observation, even for identical rows.
+Inspect rejected bytes only in the private store. Do not print identities,
+refund charges, change deadlines or infer a negative from ambiguous data.
+
+Policy source-review-20 checks the LegCo OData JSON envelope on the original
+transfer, including spooled files. A continuation link, conflicting count or
+duplicate field prevents acceptance. No next link is followed. The revised
+reader uses a separate cache key and compares the prior schema for drift.
+Earlier JSON counts still describe the received rows. The directory marks
+paginationChecked false until a qualifying review, including on alternate
+formats. Check the ordinary receipt and preserve all size and access holds.

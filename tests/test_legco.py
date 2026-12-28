@@ -163,6 +163,7 @@ async def test_one_json_transfer_and_exact_same_filter_alternate(sources, monkey
         r["id"]: r for r in sources.catalogue.resources(DATASET, fmt="XML")["items"]
     }
     assert listed["a" * 32]["alternateFormat"]["resourceId"] == "b" * 32
+    assert listed["a" * 32]["alternateFormat"]["paginationChecked"] is True
     assert listed["a" * 32]["validation"]["status"] == "capacity_limited"
     assert "alternateFormat" not in listed["c" * 32]
     sources.catalogue.failure("b" * 32, "SOURCE_HTTP_ERROR")
@@ -241,3 +242,51 @@ def test_membership_leading_separator_keeps_distinct_expansion_parameters():
     )
     assert source["url"] == url
     assert selection(dict(source, url=url + "&$format=xml")) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spool", [False, True])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"value":[{"x":1}],"odata.nextLink":"unread"}',
+        b'{"@odata.nextLink":"unread","value":[]}',
+        b'{"@odata.count":2,"value":[{"x":1}]}',
+        b'{"odata.count":"1","value":[]}',
+        b'{"value":[],"value":[{"x":1}]}',
+        b'{"value":[{"x":1,"other@odata.nextLink":"unread"}]}',
+    ],
+)
+async def test_json_rejects_incomplete_legco_without_following(
+    sources, monkeypatch, spool, body
+):
+    from mcp_open_data_hk import resource_fetch
+
+    paths = []
+
+    def fake(url, headers, maximum, destination, deadline):
+        paths.append(destination)
+        destination.write_bytes(body)
+        return destination, {}, url, 200
+
+    monkeypatch.setattr(resource_fetch, "fetch_sync", fake)
+    if spool:
+        monkeypatch.setattr(resource_fetch, "MAX_BYTES", 1)
+    with pytest.raises(DomainError, match="INCOMPLETE_SOURCE"):
+        await sources.query("b" * 32)
+    assert len(paths) == 1 and not paths[0].exists()
+    check = sources.catalogue.check("b" * 32)
+    assert check["status"] == "unavailable" and check["validated"] is None
+
+
+def test_legco_json_count_checks_and_old_response_metadata(sources):
+    from mcp_open_data_hk import legco
+
+    assert legco.check_json(b'{"value":[],"@odata.count":0}') == 0
+    assert legco.check_json(b'{"odata.count":"1","value":[{"links":[{"id":1}]}]}') == 1
+    rid = "b" * 32
+    rows, schema = parse(b'{"value":[{"x":1}]}', "JSON")
+    sources.catalogue.accept(rid, "old", rows, schema, "before", {"etag": "old"})
+    (item,) = sources.catalogue.resources(DATASET, fmt="JSON")["items"]
+    assert item["validation"]["paginationChecked"] is False
+    assert item["validation"]["recordCount"] == 1
