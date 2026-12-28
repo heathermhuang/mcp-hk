@@ -307,3 +307,81 @@ test('a lost checkpoint remains unknown and cannot release a newer lease',async(
   assert.equal(await storage.get('maintenanceLease'),next);
  } finally {Date.now=original;}
 });
+
+test('a replacement receipt connection waits only for the matching original task and preserves delivery failure',async()=>{
+ const {ScheduledOwners,deliverScheduled,claimMaintenance,markMaintenance,commitMaintenance,finishMaintenance}=await import('./maintenance.ts');
+ const storage=queueStore(), owners=new ScheduledOwners(), at=Date.now();
+ let release, dispatches=0, reported=false;
+ const paused=new Promise(resolve=>{release=resolve;});
+ const lost=Object.assign(Error('disconnect'),{retryable:true});
+ const job=owners.run('resources',at,async()=>{
+   dispatches++;
+   const lease=await claimMaintenance(storage,'scheduled',at,'resources');
+   await markMaintenance(storage,lease,'resources','container');
+   await paused;
+   await commitMaintenance(storage,lease,undefined,{status:'success',sha256:'preserved'});
+   await finishMaintenance(storage,lease);
+ });
+ await new Promise(resolve=>setImmediate(resolve));
+ const stub={
+   async runScheduled(){throw lost;},
+   async recordDeliveryFailure(entry){await owners.report(storage,entry);reported=true;},
+ };
+ const call=assert.rejects(deliverScheduled(()=>stub,'resources',at),err=>err===lost);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reported,false);
+ const [receipt]=await storage.get('scheduleDeliveryFailures');
+ assert.equal(receipt.phase,'container');
+ assert.equal(receipt.completion,undefined);
+ await owners.report(storage,{...receipt,pack:'backup'});
+ await owners.report(storage,{...receipt,scheduledAt:at+1});
+ release();
+ await Promise.all([job,call]);
+ assert.equal(dispatches,1);
+ assert.equal(reported,true);
+ const rows=await storage.get('scheduleDeliveryFailures');
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.map(r=>r.completion?.status),[undefined,undefined,'success']);
+ assert.equal(rows[2].completion.elapsedMs,(await storage.get('maintenanceStatus')).timing.elapsedMs);
+ assert.equal(await storage.get('maintenanceLease'),undefined);
+});
+
+test('a lost owner remains unknown, later jobs cannot answer for it, and a late failure can see its own commit',async()=>{
+ const {ScheduledOwners,claimMaintenance,commitMaintenance,finishMaintenance}=await import('./maintenance.ts');
+ const storage=queueStore(), owners=new ScheduledOwners(), at=Date.now();
+ const entry={pack:'resources',scheduledAt:at,elapsedMs:39000,retryable:true,remote:false,overloaded:false};
+ const old=await claimMaintenance(storage,'scheduled',at,'resources');
+ await owners.report(storage,entry);
+ assert.equal(await storage.get('maintenanceLease'),old);
+ const original=Date.now;
+ try{
+   Date.now=()=>old+100;
+   const next=await claimMaintenance(storage,'scheduled',old,'resources');
+   await commitMaintenance(storage,next,undefined,{status:'failed',error:'private'});
+   await finishMaintenance(storage,next);
+   await owners.report(storage,{...entry,scheduledAt:old});
+   const rows=await storage.get('scheduleDeliveryFailures');
+   assert.equal(rows[0].completion.status,'failed');
+   assert.equal(rows[1].completion,undefined);
+   assert.equal((await storage.get('interruptedMaintenance'))[0].scheduledAt,at);
+   assert.doesNotMatch(JSON.stringify(rows),/private/);
+ }finally{Date.now=original;}
+});
+
+test('resource trigger executing pending daily work keeps both identities on disconnect',async()=>{
+ const {ScheduledOwners,claimMaintenance,markMaintenance,commitMaintenance,startScheduled}=await import('./maintenance.ts');
+ const storage=queueStore(), owners=new ScheduledOwners(), at=Date.now();
+ await enqueueScheduled(storage,'backup',at-120000);
+ const lease=await claimMaintenance(storage,'scheduled',at,'resources');
+ const job=await startScheduled(storage,lease);
+ await markMaintenance(storage,lease,'backup','backup');
+ await owners.report(storage,{pack:'resources',scheduledAt:at,elapsedMs:129206,retryable:true,remote:false,overloaded:false});
+ await commitMaintenance(storage,lease,job,{status:'unknown',error:'private'});
+ const [row]=await storage.get('scheduleDeliveryFailures');
+ assert.equal(row.pack,'resources');
+ assert.equal(row.phase,'backup');
+ assert.equal(row.completion.status,'unknown');
+ assert.equal((await scheduledStatus(storage))[0].state,'unknown');
+ assert.equal(await storage.get('maintenanceLease'),lease);
+ assert.doesNotMatch(JSON.stringify(row),/private/);
+});

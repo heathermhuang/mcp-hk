@@ -920,3 +920,20 @@ reader uses a separate cache key and compares the prior schema for drift.
 Earlier JSON counts still describe the received rows. The directory marks
 paginationChecked false until a qualifying review, including on alternate
 formats. Check the ordinary receipt and preserve all size and access holds.
+
+### Matching interrupted deliveries, 29 December 2026
+
+Controller contract checkpoint-ownership-4 awaits scheduled delivery in the
+cron handler. The existing fresh connection records a lost reply before
+waiting for the exact same in-flight promise, matched by triggering pack
+and scheduled time. A resource tick can execute a pending daily job, so use
+the trigger pack for correlation and the maintenance pack for the work.
+A process reset loses the in-memory promise. Never re-dispatch, clear
+the safety lease or assume a disconnected caller stopped the controller.
+
+The original caller error remains a failure. The private delivery receipt
+can also carry completion.status and completion.elapsedMs if the same
+occurrence commits. This covers a failure recorded before commit and a
+late receipt that still matches the latest committed status. Missing
+completion is inconclusive. Check the manifest, phase, interrupted lease
+history and restore separately. No new trigger or polling loop is required.
