@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-from fastmcp import Client
+from usage_test_header import verification_client
 
 from mcp_open_data_hk.capabilities import REVISION
 from mcp_open_data_hk.spatial_profiles import manifest_fingerprint
@@ -21,7 +21,7 @@ async def run(args):
     cases = []
     async with (
         httpx.AsyncClient(base_url=origin, timeout=120) as http,
-        Client(origin + "/mcp", timeout=120) as mcp,
+        verification_client(origin) as mcp,
     ):
 
         async def call(name, arguments):

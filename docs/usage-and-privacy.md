@@ -178,3 +178,28 @@ It never sends the generated value to a browser analytics service or saves
 it to web storage. The server ignores the header on signed operator tests.
 A voluntary returning installation is evidence of repeated use of one
 configuration. Independent customer use requires separate confirmation.
+
+### Internal attribution and tool recovery
+
+The transport and capability verification scripts mint short-lived test labels
+for each production MCP request when the operator file is present in the primary
+checkout. Other clients do not need the file. Never distribute it. For a managed
+client that only supports fixed HTTP headers, run
+`python3 scripts/usage_test_header.py --internal-agent` privately and install
+only the returned header on the MCP.HK connection. Reload that connection.
+The label classifies calls until the operations key rotates. Reissue it on
+rotation and remove it before sharing a configuration. Neither label authorizes
+a request. Both are stripped before the Python service and take precedence over
+installation linking. Tests take priority if both labels are present.
+
+In the private attribution report, exclude both `operator_test` and
+`internal_agent` for adoption analysis. A user-agent string alone never marks
+internal traffic. Unmarked and privacy opt-out totals cannot prove independent
+use. Public totals still include operator activity.
+
+For legacy English dataset search and details, a provider timeout or outage
+can return accepted catalogue metadata with a `recovery` notice, generation,
+check time and upstream reason. The private outcome is `catalogue_snapshot`.
+Plain keyword recovery is limited to ten terms and 100 results per page.
+Missing matches, unsupported queries, tracking requests and incomplete details
+retain an error. No fallback supplies observation values or asserts freshness.

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 from fastmcp import Client
+from usage_test_header import verification_client
 
 from mcp_open_data_hk.api import create_app
 from mcp_open_data_hk.services import Service
@@ -52,7 +53,7 @@ async def main(args):
         mcp = Client(app.state.mcp)
     else:
         client = httpx.AsyncClient(base_url=origin, timeout=120)
-        mcp = Client(origin + "/mcp", timeout=120)
+        mcp = verification_client(origin)
     async with client, mcp:
         english = await client.get(
             "/api/v1/transport/stops", params={"q": "Lan Kwai Fong"}

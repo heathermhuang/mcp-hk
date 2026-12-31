@@ -1470,3 +1470,66 @@ def test_legco_leaf_only_handshake_keeps_root_and_hostname_checks(
     with pytest.raises(ssl.SSLCertVerificationError):
         handshake([root, issuer], "wrong.invalid")
     handshake([root, issuer])
+
+
+@pytest.mark.asyncio
+async def test_legacy_metadata_recovery_is_explicit_and_bounded(
+    resource_service, monkeypatch
+):
+    async def unavailable(*args, **kwargs):
+        raise DomainError("UPSTREAM_UNAVAILABLE", "Unavailable")
+
+    monkeypatch.setattr("mcp_open_data_hk.server.make_api_request", unavailable)
+    async with Client(create_app(resource_service).state.mcp) as client:
+        hit = await client.call_tool("search_datasets", {"query": "Sample", "limit": 1})
+        assert hit.data["results"][0]["name"] == "sample"
+        assert hit.data["count"] == 1 and not hit.data["has_more"]
+        info = await client.call_tool("get_dataset_details", {"dataset_id": "sample"})
+        assert info.data["resources"][0]["id"] == "r1"
+        assert info.data["recovery"]["reason"] == "UPSTREAM_UNAVAILABLE"
+        for name, args in [
+            ("search_datasets", {"query": "missing"}),
+            ("search_datasets", {"query": "title:sample"}),
+            ("search_datasets", {"query": "sample", "language": "tc"}),
+            ("search_datasets", {"limit": 101}),
+            ("get_dataset_details", {"dataset_id": "sample", "include_tracking": True}),
+            ("get_dataset_details", {"dataset_id": "absent"}),
+        ]:
+            failure = await client.call_tool(name, args, raise_on_error=False)
+            assert (
+                failure.is_error and "UPSTREAM_UNAVAILABLE" in failure.content[0].text
+            )
+        for name, args, hint in [
+            (
+                "hk_transport_journey",
+                {"origin": "Central", "destination": "Admiralty", "limit": 10},
+                "1 to 5",
+            ),
+            ("hk_transport_stop_search", {}, "Use q"),
+            ("hk_catalogue_search", {"limit": 101}, "1 to 100"),
+            ("hk_dataset_resources", {"datasetId": "missing"}, "hk_catalogue_search"),
+        ]:
+            failure = await client.call_tool(name, args, raise_on_error=False)
+            assert failure.is_error and hint in failure.content[0].text
+
+
+def test_native_identifiers_resolve_only_unambiguous_records(resource_service):
+    catalogue = resource_service.resources.catalogue
+    uid = "923a02ae-4a14-4a28-8a2b-1215d3dff08f"
+    native = "e81b9d35-ac4c-4860-a05d-97ca97862442"
+    d = dict(catalogue.dataset("sample"), nativeId=native)
+    r = dict(catalogue.resource("r1"), aliases=[{"id": uid}])
+    catalogue.publish([d], [r], {})
+    assert catalogue.resource(uid)["id"] == "r1"
+    with TestClient(create_app(resource_service)) as http:
+        assert (
+            http.get(f"/api/v1/catalogue/datasets/{native}/resources").json()["items"][
+                0
+            ]["id"]
+            == "r1"
+        )
+    catalogue.publish([d, dict(d, id="other")], [r, dict(r, id="r2")], {})
+    with pytest.raises(DomainError, match="AMBIGUOUS_RESOURCE_ID"):
+        catalogue.resource(uid)
+    with pytest.raises(DomainError, match="DATASET_NOT_FOUND"):
+        catalogue.dataset(native)

@@ -1,6 +1,9 @@
 """Stable public MCP envelopes and validation errors."""
 
+import asyncio
+
 from fastmcp.exceptions import ToolError
+from fastmcp.tools.tool import ToolResult
 from fastmcp.server.middleware import Middleware
 from pydantic import ValidationError
 
@@ -55,11 +58,21 @@ DISTRICT_STATISTICS = envelope(
 # The definitions must be at the root of the advertised schema for local refs.
 DISTRICT_STATISTICS["$defs"] = DISTRICT_STATISTICS["properties"]["data"].pop("$defs")
 
+RECOVERY = {
+    "DATASET_NOT_FOUND": "Use the exact id returned by hk_catalogue_search.",
+    "SCHEMA_DRIFT": "The accepted version was preserved. Check hk_dataset_resources for another validated format.",
+    "UNKNOWN_FIELD": "Copy exact field names from hk_resource_schema using the same selectors.",
+    "UPSTREAM_UNAVAILABLE": "For dataset discovery, use hk_catalogue_search then hk_dataset_resources.",
+    "UPSTREAM_TIMEOUT": "For dataset discovery, use hk_catalogue_search then hk_dataset_resources.",
+}
+
 VALIDATION_GUIDANCE = {
+    "hk_catalogue_search": "Use q up to 200 characters, limit 1 to 100, offset 0 to 100000.",
+    "hk_dataset_resources": "Use datasetId from hk_catalogue_search, limit 1 to 100, offset 0 to 100000.",
     "hk_resource_query": "Use id from hk_dataset_resources, check exact fields and parameters with hk_resource_schema and set limit between 1 and 100.",
     "hk_resource_schema": "Use id from hk_dataset_resources and preserve the selected sheet, layer or recordPath.",
-    "hk_transport_journey": "Supply both endpoints as stop names, TD stop IDs, or complete latitude and longitude pairs.",
-    "hk_transport_stop_search": "Supply a stop name, TD stop ID, or a complete latitude and longitude pair.",
+    "hk_transport_journey": "Supply both endpoints as stop names, TD stop IDs, or complete latitude and longitude pairs. Use limit 1 to 5, radiusM 1 to 2000 and includeArrivals=false for a shortlist.",
+    "hk_transport_stop_search": "Supply a stop name, TD stop ID, or a complete latitude and longitude pair. Use q for the name, limit 1 to 50 and radiusM 1 to 2000.",
 }
 
 
@@ -80,6 +93,10 @@ def published_output(tool):
 
 
 class PublicToolContracts(Middleware):
+    def __init__(self, service=None):
+        super().__init__()
+        self.service = service
+
     async def on_list_tools(self, context, call_next):
         tools = await call_next(context)
         return [
@@ -119,7 +136,34 @@ class PublicToolContracts(Middleware):
         except ToolError as exc:
             if isinstance(exc.__cause__, DomainError):
                 error = exc.__cause__
-                raise ToolError(f"{error.code}: {error.message}") from None
+                name = context.message.name
+                if (
+                    self.service
+                    and name in ("search_datasets", "get_dataset_details")
+                    and error.code in ("UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT")
+                ):
+                    from .catalogue_recovery import accepted_metadata
+
+                    recovered = await asyncio.to_thread(
+                        accepted_metadata,
+                        self.service,
+                        name,
+                        context.message.arguments or {},
+                        error.code,
+                    )
+                    if recovered is not None:
+                        return ToolResult(structured_content=recovered)
+                hint = RECOVERY.get(error.code, "")
+                if error.code in (
+                    "UPSTREAM_UNAVAILABLE",
+                    "UPSTREAM_TIMEOUT",
+                ) and name not in ("search_datasets", "get_dataset_details"):
+                    hint = ""
+                if error.code == "INVALID_QUERY":
+                    hint = VALIDATION_GUIDANCE.get(name, "")
+                raise ToolError(
+                    f"{error.code}: {error.message} {hint}".rstrip()
+                ) from None
             raise
 
 

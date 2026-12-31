@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 import httpx
 from fastmcp import Client
+from usage_test_header import verification_client
 
 from mcp_open_data_hk.api import create_app
 from mcp_open_data_hk.services import Service
@@ -81,7 +82,7 @@ async def run(args, folder):
         mcp = Client(app.state.mcp)
     else:
         http = httpx.AsyncClient(base_url=args.base_url.rstrip("/"), timeout=120)
-        mcp = Client(args.base_url.rstrip("/") + "/mcp", timeout=120)
+        mcp = verification_client(args.base_url.rstrip("/"))
     receipts = []
     try:
         async with http, mcp:
