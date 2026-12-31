@@ -1,3 +1,6 @@
+import {initAdoption,recordAdoption,adoptionReport} from './adoption.ts';
+import {isTrackedTool} from './usage.ts';
+
 const DAY_MS = 86_400_000;
 const WINDOW_DAYS = 30;
 const INSTALLATION_LIMIT = 8192;
@@ -6,10 +9,12 @@ const encoder = new TextEncoder();
 const knownClients = ['claude-code', 'claude', 'codex', 'chatgpt', 'cursor', 'windsurf', 'vscode', 'fastmcp', 'python-httpx', 'python-requests', 'curl'];
 
 export type Attribution = {
-  traffic: 'operator_test' | 'internal_agent' | 'unmarked' | 'privacy_opt_out';
+  traffic: 'operator_test' | 'internal_agent' | 'internal_check' | 'unmarked' | 'privacy_opt_out';
   client: string;
   evidence: 'reported' | 'user_agent' | 'none';
   installation: string | null;
+  cohort?: 'verified' | 'declared';
+  excludedHash?: string;
 };
 
 export function usageOptOut(request: Request): boolean {
@@ -46,7 +51,8 @@ export async function requestAttribution(request: Request, secret: string, now =
   const optedOut = usageOptOut(request);
   const operator = await isOperatorTest(request.headers.get('x-mcp-usage-test') ?? '', secret, now);
   const internal = !operator && await isInternalAgent(request, secret);
-  const traffic = operator ? 'operator_test' : internal ? 'internal_agent' : optedOut ? 'privacy_opt_out' : 'unmarked';
+  const excluded = request.headers.has('x-mcp-usage-exclude');
+  const traffic = operator ? 'operator_test' : internal ? 'internal_agent' : excluded ? 'internal_check' : optedOut ? 'privacy_opt_out' : 'unmarked';
   if (optedOut) return {traffic, client: 'unknown', evidence: 'none', installation: null};
 
   const reported = (request.headers.get('x-mcp-usage-client') ?? '').toLowerCase();
@@ -54,10 +60,26 @@ export async function requestAttribution(request: Request, secret: string, now =
   const inferred = knownClients.find(client => ua.includes(client));
   const recognized = knownClients.includes(reported);
   const id = request.headers.get('x-mcp-usage-installation') ?? '';
-  const installation = !operator && !internal && secret && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)
+  const hash = secret && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)
     ? hex(await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(`mcp.hk:usage-install:v1:${id.toLowerCase()}`)))
     : null;
-  return {traffic, client: recognized ? reported : inferred ?? 'unknown', evidence: recognized ? 'reported' : inferred ? 'user_agent' : 'none', installation};
+  const audience = request.headers.get('x-mcp-usage-external');
+  const marked = excluded || request.headers.has('x-mcp-usage-internal') || request.headers.has('x-mcp-usage-test');
+  const installation = marked ? null : hash;
+  const facts: Attribution = {traffic, client: recognized ? reported : inferred ?? 'unknown', evidence: recognized ? 'reported' : inferred ? 'user_agent' : 'none', installation};
+  if (!hash) return facts;
+  if (marked) {
+    // A stale, invalid or overlapping operator label is never external.
+    facts.excludedHash = hash;
+    return facts;
+  }
+  if (audience==='declared') facts.cohort='declared';
+  else if (audience && /^[0-9a-f]{64}$/.test(audience)) {
+    const signature = Uint8Array.from(audience.match(/../g)!, pair => Number.parseInt(pair, 16));
+    if (await crypto.subtle.verify('HMAC', await key(secret), signature,
+      encoder.encode('mcp.hk:external:v1:'+id.toLowerCase()))) facts.cohort='verified';
+  }
+  return facts;
 }
 
 export class AttributionStore {
@@ -65,6 +87,7 @@ export class AttributionStore {
 
   constructor(sql: SqlStorage) {
     this.sql = sql;
+    initAdoption(sql);
     sql.exec(`CREATE TABLE IF NOT EXISTS usage_attribution_daily (
       day INTEGER, protocol TEXT, operation TEXT, traffic TEXT, client TEXT, evidence TEXT, outcome TEXT,
       calls INTEGER, installation_calls INTEGER, capped_calls INTEGER,
@@ -76,6 +99,7 @@ export class AttributionStore {
 
   cleanup(now = Date.now()) {
     const start = Math.floor(now / DAY_MS) - WINDOW_DAYS + 1;
+    this.sql.exec('DELETE FROM adoption_days WHERE day < ?', start);
     this.sql.exec('DELETE FROM usage_attribution_daily WHERE day < ?', start);
     this.sql.exec('DELETE FROM usage_installations WHERE last_day < ?', start);
     this.sql.exec('UPDATE usage_installations SET previous_day=NULL WHERE previous_day < ?', start);
@@ -84,6 +108,7 @@ export class AttributionStore {
   record(protocol: string, operation: string, facts: Attribution, outcome: string, now = Date.now()) {
     const day = Math.floor(now / DAY_MS);
     this.sql.exec('INSERT OR IGNORE INTO usage_attribution_meta VALUES (1,?)', now);
+    this.sql.exec('INSERT OR IGNORE INTO adoption_start VALUES (1,?)',now);
     let installed = 0, capped = 0;
     if (facts.installation) {
       const known = this.sql.exec('SELECT last_day FROM usage_installations WHERE hash=?', facts.installation).toArray().length > 0;
@@ -96,10 +121,25 @@ export class AttributionStore {
         capped = 1;
       }
     }
+    if (protocol==='mcp' && isTrackedTool(operation)) {
+      if (facts.excludedHash) {
+        const known=this.sql.exec('SELECT day FROM adoption_days WHERE hash=? LIMIT 1',facts.excludedHash).toArray().length;
+        if (known || this.sql.exec<{n:number}>("SELECT COUNT(DISTINCT hash) n FROM adoption_days WHERE cohort='excluded'").one().n < INSTALLATION_LIMIT)
+          recordAdoption(this.sql,now,facts.excludedHash,'excluded',outcome);
+        else capped=1;
+      } else if (installed && facts.installation && facts.traffic==='unmarked' && facts.cohort) {
+        recordAdoption(this.sql,now,facts.installation,facts.cohort,outcome);
+      }
+    }
     this.sql.exec(`INSERT INTO usage_attribution_daily VALUES (?,?,?,?,?,?,?,1,?,?)
       ON CONFLICT(day,protocol,operation,traffic,client,evidence,outcome) DO UPDATE SET
         calls=calls+1,installation_calls=installation_calls+excluded.installation_calls,capped_calls=capped_calls+excluded.capped_calls`,
     day, protocol, operation, facts.traffic, facts.client, facts.evidence, outcome, installed, capped);
+  }
+
+  adoption(now = Date.now()) {
+    this.cleanup(now);
+    return adoptionReport(this.sql,now);
   }
 
   report(days: number, now = Date.now()) {
@@ -135,6 +175,7 @@ export class AttributionStore {
         toolActivity: 'Registered tools only since attribution began. Unknown client overlaps outcomes. Selection may require a corrected input.',
         independentUsage: 'No independent confirmation. Unmarked calls and returning installations cannot establish separate customers.',
         operator_test: 'A valid short-lived signed operator marker was present.',
+        internal_check: 'Self-excluded verification traffic. No authentication effect.',
         internal_agent: 'Managed client with a verified operator-only usage label. Excluded from installation counts.',
         unmarked: 'No valid internal or test marker. May include external activity or earlier test clients.',
         privacy_opt_out: 'Privacy signal present. Client family and installation were not retained.',

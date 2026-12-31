@@ -29,6 +29,7 @@ class PublicVerifier:
         self.headers = {
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": "2025-06-18",
+            "X-Mcp-Usage-Exclude": "company-verification",
         }
         self.initialized = False
         self.sequence = 0

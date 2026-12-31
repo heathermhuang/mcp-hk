@@ -2,6 +2,8 @@
 (() => {
   const key = 'mhk-analytics-choice', maxAge = 180 * 86400000;
   const production = location.hostname === 'mcp.hk' && location.protocol === 'https:';
+  const pendingSetup = [];
+  let loading = true;
   let id = '', loaded = false, choice = null, lastPath = null;
   const denied = {analytics_storage:'denied',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied'};
   const respectsOptOut = () => navigator.globalPrivacyControl === true || navigator.doNotTrack === '1';
@@ -37,6 +39,7 @@
     window.gtag('set',{page_location:safeLocation,page_referrer:'',page_title:'mcp.hk',ignore_referrer:true});
     window.gtag('config',id,{send_page_view:false,page_location:safeLocation,page_referrer:'',page_title:'mcp.hk',allow_google_signals:false,allow_ad_personalization_signals:false,cookie_expires:15552000});
     pageView();
+    for (const name of pendingSetup.splice(0)) sendSetup(name);
     const script=document.createElement('script'); script.async=true; script.src='https://www.googletagmanager.com/gtag/js?id='+id; document.head.append(script);
   }
   function pageView() {
@@ -46,16 +49,20 @@
   }
   // Count successful setup actions only. No client identifier, URL arguments,
   // settings, clipboard contents, prompt or data records are event parameters.
-  window.mhkSetupEvent = name => {
-    if (location.pathname !== '/connect' || !loaded || choice?.allowed === false || respectsOptOut()) return;
-    if (!['setup_config_copied','setup_prompt_copied','setup_reference_viewed'].includes(name)) return;
+  function sendSetup(name) {
     window.gtag('event',name,{send_to:id,page_location:'https://mcp.hk/connect',page_referrer:'',page_title:'mcp.hk'});
+  }
+  window.mhkSetupEvent = name => {
+    if (!production || location.pathname !== '/connect' || choice?.allowed === false || respectsOptOut()) return;
+    if (!['setup_config_copied','setup_prompt_copied','setup_reference_viewed'].includes(name)) return;
+    if (loaded) sendSetup(name);
+    else if (loading && pendingSetup.length < 10) pendingSetup.push(name);
   };
   function choose(allowed) {
     choice={version:1,allowed,at:Date.now()};
     try {localStorage.setItem(key,JSON.stringify(choice));} catch { /* Choice still applies to this page. */ }
     if (allowed) start();
-    else { if (id) window['ga-disable-'+id]=true; removeCookies(); }
+    else { pendingSetup.length=0; if (id) window['ga-disable-'+id]=true; removeCookies(); }
     window.mhkAnalyticsDisabled=!allowed;
     window.dispatchEvent?.(new Event('mhk:privacy'));
     dialog.close(); render();
@@ -75,5 +82,5 @@
     render();
     if (respectsOptOut()) { if(id)window['ga-disable-'+id]=true;removeCookies();return; }
     if (choice?.allowed !== false) start();
-  }).catch(()=>{/* Optional analytics never prevents use of the service. */});
+  }).catch(()=>{/* Optional analytics never prevents use of the service. */}).finally(()=>{loading=false;pendingSetup.length=0;});
 })();

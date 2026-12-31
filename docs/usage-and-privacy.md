@@ -73,8 +73,7 @@ is either provided by `X-Mcp-Usage-Client` or inferred from a bounded user-agent
 allowlist. The actual header value is discarded.
 
 Clients can opt in with a locally generated random UUIDv4 in
-`X-Mcp-Usage-Installation`. Only its keyed hash and last two UTC observation
-days are stored, in a table capped at 8,192 installations and retained for
+`X-Mcp-Usage-Installation`. The legacy counter keeps a keyed hash and last two UTC observation days, in a table capped at 8,192 installations and retained for
 30 reporting days. The report gives distinct and returning installation
 counts, along with linking and capacity counts. An installation can belong to
 more than one person or be reset by a single person. DNT, GPC and explicit
@@ -168,9 +167,8 @@ independentUsage stays null without separate evidence.
 
 On /connect, the default copy action includes no installation header.
 For Codex and Cursor, the separate optional copy action generates a new
-UUIDv4 locally and adds it only to the private configuration copied to the
-clipboard. Do not commit that configuration. Remove the
-`X-Mcp-Usage-Installation` header and reload the client to stop sending it.
+UUIDv4 locally per client on this page and adds it only to the private configuration copied to the clipboard alongside an external declaration. Do not commit that configuration. Remove the
+`X-Mcp-Usage-Installation` and `X-Mcp-Usage-External` headers and reload the client to stop sending it.
 Changing a website preference cannot edit a configuration already copied.
 
 The page disables the optional action for DNT, GPC and explicit opt-outs.
@@ -203,3 +201,35 @@ check time and upstream reason. The private outcome is `catalogue_snapshot`.
 Plain keyword recovery is limited to ten terms and 100 results per page.
 Missing matches, unsupported queries, tracking requests and incomplete details
 retain an error. No fallback supplies observation values or asserts freshness.
+
+### Weekly external adoption
+
+Run `python3 scripts/weekly_adoption.py` from the operator checkout. The report
+uses the authenticated, no-store `GET /__ops/adoption` endpoint. It compares
+completed Monday–Sunday UTC weeks with a separate current interval in JSON.
+Check coverage, registered-call reconciliation and capacity before reading trends.
+Before the rollout, linked external counts are unavailable. Never backfill them
+from anonymous calls or GA4. Public traffic includes tests.
+
+* Verified counts require an independently confirmed outside integration and
+  its consent. Provision a unique private pair of metadata headers with
+  `python3 scripts/external_installation.py --confirmed-external-opt-in --out /absolute/private/path`.
+  Use only for the verified external integration. These headers grant no
+  permissions. Never test a real external installation or reuse its configuration.
+  Reissue after operations key rotation. Attribute a configuration, never a person.
+* Visitors who voluntarily copy the external settings from Connect provide
+  their own declaration. These results remain separate even if client names match.
+  Other clients may opt in with a private UUIDv4 in `X-Mcp-Usage-Installation`
+  and `declared` in `X-Mcp-Usage-External`. Removing both stops measurement.
+* Internal or test markers, even stale ones, exclude the installation from
+  adoption during the retained window. Internal checkers without a signing key
+  must send `X-Mcp-Usage-Exclude: verification`. Explicit privacy signals suppress
+  linking. Unknown callers, HTTP API lookups, setup events, protocol calls and
+  user-agent claims cannot establish external use.
+* Active means one successful registered MCP result (including an explicitly
+  identified catalogue recovery). Repeat requires at least two UTC days that
+  week. Retained means active in both adjacent weeks at the same evidence level.
+  Empty results, selection prompts, uninspected streams and failures cannot activate.
+  Daily counts use only a keyed installation hash, day and evidence class, with
+  30-day retention and capacity limits. No query or per-install tool history
+  is included. Do not add the two cohorts to infer unique people.
