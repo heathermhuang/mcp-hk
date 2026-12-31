@@ -3,6 +3,19 @@
 MCP.HK is an independent open-source Hong Kong public data explorer,
 HTTP API, and MCP server covering government and independent sources.
 
+## Connect and check your first result
+
+Use the read-only endpoint `https://mcp.hk/mcp`. No MCP.HK API key is required.
+
+[ChatGPT](https://mcp.hk/connect?client=chatgpt#client-settings) · [Codex](https://mcp.hk/connect?client=codex#client-settings) · [Claude Code](https://mcp.hk/connect?client=claude#client-settings) · [Cursor](https://mcp.hk/connect?client=cursor#client-settings) · [繁體中文](https://mcp.hk/connect?lang=zh-Hant)
+
+> Use MCP.HK to run hk_district_statistics with districtId central-western. Give me the population, reference year and original source link.
+
+Check that your client actually calls the tool. Compare the result with the
+[public API](https://mcp.hk/api/v1/districts/central-western/statistics).
+
+[Try five more tasks](docs/connect.md#five-tasks-to-try) or [browse without an AI client](https://mcp.hk/playground).
+
 MCP.HK began as a fork of
 [mcp-open-data-hk](https://github.com/mcp-open-data-hk/mcp-open-data-hk).
 The original MIT licence and copyright notice are preserved in [LICENSE](LICENSE).
@@ -28,7 +41,7 @@ Public data exploration: [/playground](https://mcp.hk/playground) provides bilin
   comparisons and dataset coverage, with original source links. [Search Plate.hk](https://mcp.hk/coverage?q=Plate.hk&access=all).
 - **Real-time transport:** source-timestamp-validated MTR, bus, green-minibus and ferry arrival adapters, short caches and explicit coverage scope. See [request contracts and live verification](docs/transport.md).
 - **Generic resources:** reconciled DATA.GOV.HK/CSDI inventory, source schema inspection and bounded record queries across CSV, JSON, GeoJSON, Excel, XML and API families. See [resource contracts and honest coverage](docs/resources.md) and [the coverage explorer](https://mcp.hk/coverage).
-- **Developer interfaces:** eight preserved catalogue tools plus sixteen resource/pack tools,
+- **Developer interfaces:** catalogue, resource and specialist tools over
   remote Streamable HTTP, local stdio, REST and OpenAPI.
 - **Discovery:** one bilingual search covers connected queries and source datasets, including independent providers. Guided queries and the neighbourhood explorer use the real HTTP
   API, with source citations, error/empty states and equivalent HTTP/MCP/JSON views.

@@ -2,7 +2,7 @@
 (() => {
   const root = document.getElementById('mhk-preview');
   let state = {screen: location.pathname === '/plates' ? 'plates' : location.pathname === '/sources' ? 'sources' : location.pathname === '/demo' ? 'explore' : location.pathname === '/connect' ? 'connect' : 'home', lang: MhkI18n.lang, radius: 500, code: 'http'};
-  const clients=['codex','claude','cursor','other'];
+  const clients=['codex','chatgpt','claude','cursor','other'];
   const clientFromUrl=()=>{const value=new URLSearchParams(location.search).get('client');return clients.includes(value)?value:'codex';};
   let clientKind=clientFromUrl();
   let selected = null, response = null, population = null, requestQuery = '', pending = false;
@@ -54,6 +54,7 @@
       }
       await navigator.clipboard.writeText(config);
       status.textContent=MhkI18n.t('repeatCopied');
+      window.mhkSetupEvent?.('setup_config_copied');
     } catch { status.textContent=MhkI18n.t('repeatFailed'); }
   });
   window.addEventListener('storage',refreshReporting);
@@ -68,7 +69,7 @@
     if (state.screen === 'sources' && !statusStarted) { statusStarted = true; status(); }
     const endpoint = location.origin + '/mcp';
     $('[data-dynamic=endpoint]').textContent = endpoint;
-    const examples = {codex: `[mcp_servers."mcp.hk"]\nurl = "${endpoint}"\nstartup_timeout_sec = 120`, claude: `claude mcp add --transport http mcp-hk ${endpoint}`, other: 'https://mcp.hk/mcp', cursor: JSON.stringify({mcpServers: {'mcp.hk': {url: endpoint}}}, null, 2)};
+    const examples = {chatgpt: endpoint, codex: `[mcp_servers."mcp.hk"]\nurl = "${endpoint}"\nstartup_timeout_sec = 120`, claude: `claude mcp add --transport http mcp-hk ${endpoint}`, other: 'https://mcp.hk/mcp', cursor: JSON.stringify({mcpServers: {'mcp.hk': {url: endpoint}}}, null, 2)};
     $('#mhk-install').textContent = examples[clientKind];
     refreshReporting();
     $('#mhk-client-help').textContent = MhkI18n.t('help_' + clientKind);
@@ -327,6 +328,41 @@
     const target=new URL(location.href);target.searchParams.set('client',clientKind);
     history.replaceState(null,'',target.pathname+target.search+target.hash);
     $('#mhk-copy-status').textContent='';render(); }));
-  $('#mhk-copy').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#mhk-install').textContent); $('#mhk-copy-status').textContent = state.lang === 'en' ? ' Copied' : ' 已複製'; } catch { $('#mhk-copy-status').textContent = MhkI18n.t('copyFallback'); } });
+  async function copySetup(value, status, message, event) {
+    try {
+      await navigator.clipboard.writeText(value);
+      status.textContent = message;
+      window.mhkSetupEvent?.(event);
+    } catch { status.textContent = MhkI18n.t('copyFallback'); }
+  }
+  $('#mhk-copy').addEventListener('click', () => copySetup(
+    $('#mhk-install').textContent, $('#mhk-copy-status'),
+    state.lang === 'en' ? ' Copied' : ' 已複製', 'setup_config_copied'));
+  $('#mhk-copy-check').addEventListener('click', () => copySetup(
+    MhkI18n.t('connectionSuccess'), $('#mhk-check-status'),
+    MhkI18n.t('checkCopied'), 'setup_prompt_copied'));
+  const compare = $('#mhk-compare');
+  compare.addEventListener('click', async () => {
+    const output = $('#mhk-reference');
+    compare.disabled = true;
+    output.textContent = MhkI18n.t('checkWait');
+    try {
+      const {data, provenance} = await api('/api/v1/districts/central-western/statistics');
+      const url = new URL(provenance[0].sourceUrl);
+      if (url.origin !== 'https://data.gov.hk' || data.districtId !== 'central-western' ||
+          !Number.isInteger(data.population) || !Number.isInteger(data.referencePeriod)) throw Error();
+      const source = document.createElement('a');
+      source.href = url.href;
+      source.textContent = MhkI18n.t('checkSource');
+      output.replaceChildren(label(data.name) + ' · ' + data.referencePeriod + ' · ' +
+        data.population.toLocaleString('en-HK') + ' · ', source);
+      window.mhkSetupEvent?.('setup_reference_viewed');
+    } catch { output.textContent = MhkI18n.t('checkError'); }
+    finally { compare.disabled = false; }
+  });
+  window.addEventListener('mhk:language', () => {
+    $('#mhk-reference').textContent = '';
+    $('#mhk-check-status').textContent = '';
+  });
   render(); coverage();restorePlates();
 })();

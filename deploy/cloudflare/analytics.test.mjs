@@ -72,3 +72,20 @@ test('expired explicit opt-outs remain off after the automatic default change',a
  assert.equal(b.dialog.children[2].textContent,'analyticsDisabled');
  b.accept.listeners.click();assert.equal(b.head.children.length,1);assert.equal(JSON.parse(b.saved()).allowed,true);
 });
+
+test('setup events use a closed list, honor opt-outs and never include settings or prompt data',async()=>{
+  for (const options of [{},{dnt:true},{gpc:true},{stored:JSON.stringify({version:1,allowed:false})},{url:'https://mcp.hk/'}]){
+    const b=await browser({url:'https://mcp.hk/connect?client=private#secret',...options});
+    const names=['setup_config_copied','setup_prompt_copied','setup_reference_viewed'];
+    for (const name of [...names,'private-input']) b.context.mhkSetupEvent(name);
+    const events=(b.context.dataLayer||[]).filter(args=>args[0]==='event' && args[1]!=='page_view');
+    assert.deepEqual(Array.from(events,args=>args[1]),Object.keys(options).length?[]:names);
+    assert.doesNotMatch(JSON.stringify(events),/private|secret|Installation/);
+    if(!Object.keys(options).length){
+      b.reject.listeners.click();
+      const size=b.context.dataLayer.length;
+      b.context.mhkSetupEvent(names[0]);
+      assert.equal(b.context.dataLayer.length,size);
+    }
+  }
+});

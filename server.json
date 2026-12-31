@@ -1,0 +1,15 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.heathermhuang/mcp-hk",
+  "title": "MCP.HK — Hong Kong public data",
+  "description": "Explore Hong Kong transport, weather, restaurants, company records and HKEX disclosures.",
+  "repository": {
+    "url": "https://github.com/heathermhuang/mcp-hk",
+    "source": "github"
+  },
+  "version": "2026.12.31",
+  "websiteUrl": "https://mcp.hk/connect",
+  "remotes": [
+    { "type": "streamable-http", "url": "https://mcp.hk/mcp" }
+  ]
+}

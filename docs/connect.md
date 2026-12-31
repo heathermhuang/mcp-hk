@@ -6,6 +6,15 @@ required. Your AI client must support custom remote MCP servers; availability an
 settings depend on the client/workspace. The service does not grant your AI private
 profile access or permission to make government submissions.
 
+## ChatGPT
+
+On ChatGPT web, open Plugins and use the plus button to add a custom MCP
+server. Enter MCP.HK, paste `https://mcp.hk/mcp`, select no authentication
+and review the permissions. Workspace access varies. See the
+[OpenAI connection guide](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
+After enabling the connection, start a new conversation and use the
+[connection test](https://mcp.hk/connect?client=chatgpt#client-settings).
+
 ## Codex
 
 ```sh
@@ -113,3 +122,14 @@ proof, not a claim that every supported desktop client's setup was exercised.
 Other apps require support for custom remote Streamable HTTP MCP connections.
 Consumer-app plan availability is not inferred from CLI support. The complete
 [HTTP walkthrough](https://mcp.hk/guides/hong-kong-open-data-api) needs no MCP client.
+
+
+## Five tasks to try
+
+| Ask your assistant | Tool to look for |
+| --- | --- |
+| Find direct buses from Lan Kwai Fong to Seymour Road. Show the boarding and alighting stops without claiming a live ETA. | `hk_transport_journey` with `includeArrivals=false` |
+| Show the latest observed HKEX announcements. Include publication times and links to filings. | `hk_hkex_latest_disclosures` |
+| Find licensed restaurants in Central and Western. Include the licence class and source date. | `hk_restaurant_search` |
+| Find the temperature readings in the Observatory current weather report. Show stations, units and observation times. | `hk_dataset_resources`, `hk_resource_schema`, then `hk_resource_query` |
+| Look up a Hong Kong company by name and distinguish possible matches using their identifiers. | `hk_company_search` |

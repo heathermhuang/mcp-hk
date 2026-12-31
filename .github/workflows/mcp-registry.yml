@@ -1,0 +1,38 @@
+name: Publish hosted MCP.HK metadata
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact server.json version to publish
+        required: true
+        type: string
+permissions: {}
+concurrency: mcp-hk-registry
+jobs:
+  publish:
+    if: github.repository == 'heathermhuang/mcp-hk' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify hosted metadata and public readiness
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          jq -e --arg v "$VERSION" '.version==$v and .name=="io.github.heathermhuang/mcp-hk" and .remotes==[{"type":"streamable-http","url":"https://mcp.hk/mcp"}] and (.packages==null)' server.json
+          curl -fsS --max-time 120 https://mcp.hk/readyz | jq -e '.ready == true'
+      - name: Publish via the repository identity
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL --max-time 60 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.63/$archive" -o "$archive"
+          echo "f941fe70294f400d98705b584c889d68172409eca22b392cc1e0a59eaf2ae043  $archive" | sha256sum --check
+          tar -xzf "$archive" mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
