@@ -469,6 +469,10 @@
                 "/connect?client=codex#client-settings"
               ],
               [
+                "ChatGPT",
+                "/connect?client=chatgpt#client-settings"
+              ],
+              [
                 "Claude Code",
                 "/connect?client=claude#client-settings"
               ],
@@ -554,6 +558,10 @@
               [
                 "Codex",
                 "/connect?client=codex#client-settings"
+              ],
+              [
+                "ChatGPT",
+                "/connect?client=chatgpt#client-settings"
               ],
               [
                 "Claude Code",

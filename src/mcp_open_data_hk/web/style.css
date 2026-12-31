@@ -108,3 +108,9 @@ body{margin:0;padding:20px;background:#f8f7f2;color-scheme:light dark}#mhk-previ
 #mhk-preview .mhk-example-actions{display:flex;align-items:center;gap:10px;margin:8px 0}
 
 #mhk-preview #mhk-repeat{margin-top:16px;overflow-wrap:anywhere}#mhk-preview #mhk-repeat summary{cursor:pointer;text-decoration:underline;text-underline-offset:3px}#mhk-preview #mhk-repeat-status:empty{display:none}
+
+#mhk-preview .mhk-first-check{border-top:1px solid var(--mhk-line);margin-top:24px;padding-top:20px}
+#mhk-preview .mhk-first-check h2{margin-top:0}
+#mhk-preview .mhk-first-check [data-i18n=connectionSuccess]{border-left:3px solid currentColor;padding-left:14px;overflow-wrap:anywhere}
+#mhk-preview #mhk-reference{overflow-wrap:anywhere}
+#mhk-preview [data-page=connect] .mhk-code-tabs button{font-size:13px;min-height:36px}

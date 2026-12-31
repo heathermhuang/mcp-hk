@@ -44,6 +44,13 @@
     lastPath=location.pathname;
     window.gtag('event','page_view',{send_to:id,page_location:location.origin+location.pathname,page_referrer:'',page_title:'mcp.hk'});
   }
+  // Count successful setup actions only. No client identifier, URL arguments,
+  // settings, clipboard contents, prompt or data records are event parameters.
+  window.mhkSetupEvent = name => {
+    if (location.pathname !== '/connect' || !loaded || choice?.allowed === false || respectsOptOut()) return;
+    if (!['setup_config_copied','setup_prompt_copied','setup_reference_viewed'].includes(name)) return;
+    window.gtag('event',name,{send_to:id,page_location:'https://mcp.hk/connect',page_referrer:'',page_title:'mcp.hk'});
+  };
   function choose(allowed) {
     choice={version:1,allowed,at:Date.now()};
     try {localStorage.setItem(key,JSON.stringify(choice));} catch { /* Choice still applies to this page. */ }

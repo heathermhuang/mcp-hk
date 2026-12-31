@@ -19,7 +19,7 @@ try{
     await page.goto(origin+'/guides/connect-ai-to-hong-kong-data?lang='+lang,{waitUntil:'domcontentloaded'});
     const guide=page.locator('#article'),locations={};
     assert.match(await guide.innerText(),/hk_district_statistics.*central-western/);
-    for(const client of ['codex','claude','cursor','other']){
+    for(const client of ['codex','chatgpt','claude','cursor','other']){
       const target=guide.locator('a[href^="/connect?client='+client+'"]');
       locations[client]=await target.getAttribute('href');
       assert.equal(new URL(locations[client],origin).hash,'#client-settings');
@@ -35,6 +35,17 @@ try{
       assert.equal(await optional.isVisible(),['cursor','codex'].includes(client));
       await page.locator('#mhk-copy').click();
       assert.ok(await page.evaluate(()=>!window.copied.includes('X-Mcp-Usage-Installation')));
+      if (client==='chatgpt'){
+        assert.equal(await page.evaluate(()=>window.copied),origin+'/mcp');
+        assert.match(await page.locator('#mhk-client-help').innerText(),/ChatGPT/);
+        await page.locator('#mhk-copy-check').click();
+        assert.equal(await page.evaluate(()=>window.copied),await page.locator('[data-i18n=connectionSuccess]').innerText());
+        await page.route('**/api/v1/districts/central-western/statistics', r=>r.fulfill({json:{data:{districtId:'central-western',referencePeriod:2024,population:232200,name:{en:'Central and Western',zhHant:'中西區'}},provenance:[{sourceUrl:'https://data.gov.hk/en-data/dataset/example'}]}}));
+        await page.locator('#mhk-compare').click();
+        await page.locator('#mhk-reference a').waitFor({timeout:5000});
+        assert.match(await page.locator('#mhk-reference').innerText(),/2024.*232,200/);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      }
       if(await optional.isVisible()){
         await optional.locator('summary').click();
         await page.locator('#mhk-repeat-copy').click();
