@@ -227,7 +227,7 @@ def create_app(service=None):
             "hkmaPaginationContract": HKMA_PAGING_CONTRACT,
             "sourceReviewPolicy": REVISION,
             "checkpointPacking": CHECKPOINT_PACKING,
-            "resourceLookup": "shared-id-1",
+            "resourceLookup": "native-id-2",
             "racingPipeline": "results-r2-v1",
             "racingQueuePolicy": "scoped-holds-4",
             "racingProfilesPipeline": "profile-observations-r2-v1",

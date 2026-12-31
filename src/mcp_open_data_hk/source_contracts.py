@@ -79,6 +79,12 @@ def annotate(resource, rows, schema):
     ):
         return
     for row in rows:
+        if "specialWxTips" in row and not isinstance(row["specialWxTips"], list):
+            raise DomainError(
+                "SOURCE_SCHEMA_CHANGED",
+                "Expected an array of HKO special weather tips",
+                409,
+            )
         value = row.get("warningMessage")
         if value != "" and not (
             isinstance(value, list) and all(isinstance(x, str) for x in value)
@@ -110,7 +116,7 @@ def annotate(resource, rows, schema):
     schema["sourceContract"] = {
         "id": HKO_CURRENT,
         "dictionaryUrl": HKO_DICTIONARY,
-        "scope": "Only warningMessage array/empty-string and uvindex object/empty-string variations, when present. Other inferred field changes remain subject to drift checks. Raw source values are retained.",
+        "scope": "Optional specialWxTips array, warningMessage array/empty-string and uvindex object/empty-string variations. Other inferred field changes remain subject to drift checks. Raw source values are retained.",
     }
 
 
@@ -128,6 +134,12 @@ def comparable_fields(schema, contract=None):
             contract == TD_PARKING
             and field["name"] == "is_auto_park"
             and field["types"] == ["string"]
+        ):
+            continue
+        if (
+            contract == HKO_CURRENT
+            and field["name"] == "specialWxTips"
+            and field["types"] == ["array"]
         ):
             continue
         if contract == wind_csv.REVISION and wind_csv.legacy_overflow(schema, field):

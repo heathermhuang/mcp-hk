@@ -250,7 +250,7 @@ export class McpContainer extends Container<Env> {
     // Repeat the boundary at the data-controller hop, retaining only the identity
     // already replaced by the trusted edge Worker for quota accounting.
     const headers = dataRequestHeaders(request,request.headers.get('x-mcp-client-ip')||'unknown');
-    for (const header of ['x-mcp-usage-test','x-mcp-usage-client','x-mcp-usage-installation','x-mcp-analytics-opt-out']) headers.delete(header);
+    for (const header of ['x-mcp-usage-internal','x-mcp-usage-test','x-mcp-usage-client','x-mcp-usage-installation','x-mcp-analytics-opt-out']) headers.delete(header);
     headers.set('x-mcp-edge-token', this.env.OPS_TOKEN);
     headers.set('x-mcp-racing-budget',JSON.stringify(new RacingAdmission(this.ctx.storage.sql).report()));
     const forwarded = new Request(request.url, {method: request.method, headers, body: body ?? request.body, redirect:'manual'});

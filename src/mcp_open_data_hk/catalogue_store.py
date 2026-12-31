@@ -23,6 +23,9 @@ def unpack(value):
     return json.loads(zlib.decompress(value) if isinstance(value, bytes) else value)
 
 
+NATIVE_ID = re.compile("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+
+
 class CatalogueStore:
     def __init__(self, store):
         self.store = store
@@ -216,10 +219,10 @@ class CatalogueStore:
                     (generation,),
                 ):
                     for alias in unpack(row["payload"]).get("aliases", []):
-                        value = alias.get("shared_id")
-                        if isinstance(value, str) and value:
-                            if index.setdefault(value, row["id"]) != row["id"]:
-                                index[value] = None
+                        for value in (alias.get("shared_id"), alias.get("id")):
+                            if isinstance(value, str) and value:
+                                if index.setdefault(value, row["id"]) != row["id"]:
+                                    index[value] = None
                 self._alias_index = (generation, index)
             aliases = self._alias_index[1]
         if resource_id in aliases and aliases[resource_id] is None:
@@ -235,7 +238,10 @@ class CatalogueStore:
         with self.store.connect() as db:
             sql = "SELECT payload FROM inventory_resources WHERE generation=? AND id=?"
             row = db.execute(sql, (generation, resource_id)).fetchone()
-            if not row and re.fullmatch("[a-f0-9]{32}", resource_id):
+            if not row and (
+                re.fullmatch("[a-f0-9]{32}", resource_id)
+                or NATIVE_ID.fullmatch(resource_id)
+            ):
                 canonical = self._shared_id(db, generation, resource_id)
                 if canonical:
                     row = db.execute(sql, (generation, canonical)).fetchone()
@@ -260,6 +266,14 @@ class CatalogueStore:
                 "SELECT payload FROM inventory_datasets WHERE generation=? AND id=?",
                 (generation, dataset_id),
             ).fetchone()
+            if not row and NATIVE_ID.fullmatch(dataset_id):
+                matches = db.execute(
+                    "SELECT payload FROM inventory_datasets WHERE generation=? AND json_extract(payload,'$.nativeId')=? LIMIT 2",
+                    (generation, dataset_id),
+                ).fetchall()
+                if len(matches) == 1:
+                    row = matches[0]
+                    dataset_id = json.loads(row[0])["id"]
         if not row:
             raise DomainError(
                 "DATASET_NOT_FOUND", "Dataset is absent from this inventory", 404

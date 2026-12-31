@@ -6,7 +6,7 @@ const encoder = new TextEncoder();
 const knownClients = ['claude-code', 'claude', 'codex', 'chatgpt', 'cursor', 'windsurf', 'vscode', 'fastmcp', 'python-httpx', 'python-requests', 'curl'];
 
 export type Attribution = {
-  traffic: 'operator_test' | 'unmarked' | 'privacy_opt_out';
+  traffic: 'operator_test' | 'internal_agent' | 'unmarked' | 'privacy_opt_out';
   client: string;
   evidence: 'reported' | 'user_agent' | 'none';
   installation: string | null;
@@ -33,10 +33,20 @@ async function isOperatorTest(marker: string, secret: string, now: number): Prom
   return crypto.subtle.verify('HMAC', await key(secret), signature, encoder.encode(`mcp.hk:usage-test:v1:${match[1]}`));
 }
 
+// A managed client cannot refresh a per-call header. This separate purpose
+// identifies operator-owned traffic only. It is never an authorization signal.
+async function isInternalAgent(request: Request, secret: string): Promise<boolean> {
+  const value = request.headers.get('x-mcp-usage-internal') ?? '';
+  if (!secret || !/^[0-9a-f]{64}$/.test(value)) return false;
+  const signature = Uint8Array.from(value.match(/../g)!, pair => Number.parseInt(pair, 16));
+  return crypto.subtle.verify('HMAC', await key(secret), signature, encoder.encode('mcp.hk:internal-agent:v1:managed'));
+}
+
 export async function requestAttribution(request: Request, secret: string, now = Date.now()): Promise<Attribution> {
   const optedOut = usageOptOut(request);
   const operator = await isOperatorTest(request.headers.get('x-mcp-usage-test') ?? '', secret, now);
-  const traffic = operator ? 'operator_test' : optedOut ? 'privacy_opt_out' : 'unmarked';
+  const internal = !operator && await isInternalAgent(request, secret);
+  const traffic = operator ? 'operator_test' : internal ? 'internal_agent' : optedOut ? 'privacy_opt_out' : 'unmarked';
   if (optedOut) return {traffic, client: 'unknown', evidence: 'none', installation: null};
 
   const reported = (request.headers.get('x-mcp-usage-client') ?? '').toLowerCase();
@@ -44,7 +54,7 @@ export async function requestAttribution(request: Request, secret: string, now =
   const inferred = knownClients.find(client => ua.includes(client));
   const recognized = knownClients.includes(reported);
   const id = request.headers.get('x-mcp-usage-installation') ?? '';
-  const installation = !operator && secret && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)
+  const installation = !operator && !internal && secret && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)
     ? hex(await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(`mcp.hk:usage-install:v1:${id.toLowerCase()}`)))
     : null;
   return {traffic, client: recognized ? reported : inferred ?? 'unknown', evidence: recognized ? 'reported' : inferred ? 'user_agent' : 'none', installation};
@@ -101,11 +111,11 @@ export class AttributionStore {
     // arguments appear in this breakdown. Unknown clients overlap outcomes.
     const toolActivity = this.sql.exec(`SELECT traffic, SUM(calls) AS attempts,
       SUM(CASE WHEN client='unknown' THEN calls ELSE 0 END) AS unknownClient,
-      SUM(CASE WHEN outcome='ok' THEN calls ELSE 0 END) AS ok,
+      SUM(CASE WHEN outcome IN ('ok','catalogue_snapshot') THEN calls ELSE 0 END) AS ok,
       SUM(CASE WHEN outcome='empty_result' THEN calls ELSE 0 END) AS empty,
       SUM(CASE WHEN outcome='selection_required' THEN calls ELSE 0 END) AS needsSelection,
       SUM(CASE WHEN outcome IN ('uninspected','cancelled') THEN calls ELSE 0 END) AS unconfirmed,
-      SUM(CASE WHEN outcome NOT IN ('ok','empty_result','selection_required','uninspected','cancelled') THEN calls ELSE 0 END) AS failed
+      SUM(CASE WHEN outcome NOT IN ('ok','catalogue_snapshot','empty_result','selection_required','uninspected','cancelled') THEN calls ELSE 0 END) AS failed
       FROM usage_attribution_daily WHERE day>=? AND protocol='mcp' AND operation!='unclassified_tool'
       GROUP BY traffic ORDER BY traffic`,start).toArray();
     const installs = this.sql.exec<{distinct: number; returning: number}>(
@@ -125,7 +135,8 @@ export class AttributionStore {
         toolActivity: 'Registered tools only since attribution began. Unknown client overlaps outcomes. Selection may require a corrected input.',
         independentUsage: 'No independent confirmation. Unmarked calls and returning installations cannot establish separate customers.',
         operator_test: 'A valid short-lived signed operator marker was present.',
-        unmarked: 'No valid test marker. May include external activity or earlier test clients.',
+        internal_agent: 'Managed client with a verified operator-only usage label. Excluded from installation counts.',
+        unmarked: 'No valid internal or test marker. May include external activity or earlier test clients.',
         privacy_opt_out: 'Privacy signal present. Client family and installation were not retained.',
         installations: 'Voluntarily supplied IDs, not people. Returning means activity on at least two UTC days within the selected window.',
       },

@@ -624,6 +624,17 @@ async def test_hko_documented_empty_warning_adopts_legacy_schema_and_keeps_other
     assert next(
         f for f in current["schema"]["fields"] if f["name"] == "warningMessage"
     )["types"] == ["string"]
+    payload["specialWxTips"] = [{"desc": "Weather tip"}]
+    with s.store.connect() as db:
+        db.execute("DELETE FROM resource_cache")
+    tips = await s.resources.query(resource["id"], require_fresh=True)
+    assert tips["data"]["items"][0]["specialWxTips"] == payload["specialWxTips"]
+    with s.store.connect() as db:
+        db.execute("DELETE FROM resource_cache")
+    payload["specialWxTips"] = "unexpected"
+    with pytest.raises(DomainError, match="SOURCE_SCHEMA_CHANGED"):
+        await s.resources.query(resource["id"], require_fresh=True)
+    del payload["specialWxTips"]
     payload["warningMessage"] = ["another warning"]
     with s.store.connect() as db:
         db.execute("DELETE FROM resource_cache")

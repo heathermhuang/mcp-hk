@@ -109,3 +109,36 @@ test('selection, empty results, unconfirmed streams and failures stay distinct b
   assert.deepEqual({...report.toolActivity.find(r=>r.traffic==='unmarked')},{traffic:'unmarked',attempts:5,unknownClient:5,ok:1,empty:1,needsSelection:1,failed:1,unconfirmed:1});
   db.close();
 });
+
+test('managed agent label is purpose-bound and ordinary Codex requests remain unmarked', async () => {
+  const managed = createHmac('sha256', secret).update('mcp.hk:internal-agent:v1:managed').digest('hex');
+  const headers = {'User-Agent':'Codex','X-Mcp-Usage-Installation':installationId};
+  const marked = {...headers,'X-Mcp-Usage-Internal':managed};
+  assert.deepEqual(await requestAttribution(request(marked), secret, now),
+    {traffic:'internal_agent', client:'codex', evidence:'user_agent', installation:null});
+  assert.equal((await requestAttribution(request({...marked,DNT:'1'}),secret,now)).client,'unknown');
+  for (const value of ['',marker(now).split('.')[1],'bad']) {
+    assert.equal((await requestAttribution(request({...headers,'X-Mcp-Usage-Internal':value}),secret,now)).traffic,'unmarked');
+  }
+  assert.equal((await requestAttribution(request(marked),'another',now)).traffic,'unmarked');
+  assert.equal((await requestAttribution(request({...marked,'X-Mcp-Usage-Test':marker(now)}),secret,now)).traffic,'operator_test');
+});
+
+test('snapshot recovery is measurable and does not silently convert failures to success',()=>{
+  const {db,store}=sqlite();
+  const op={protocol:'mcp',operation:'search_datasets',resource:'',dataset:'',sourceCalls:0};
+  const facts={traffic:'unmarked',client:'unknown',installation:null,evidence:'none'};
+  const recovery={source:'DATA.GOV.HK'};
+  const snapshot=inspectResponse(JSON.stringify({result:{structuredContent:{results:[{}],recovery}}}),op,200);
+  assert.equal(snapshot.category,'catalogue_snapshot');
+  store.record('mcp',op.operation,facts,snapshot.category,now);
+  for(const [code,category] of [['PACK_UNAVAILABLE','pack_unavailable'],['UPSTREAM_UNAVAILABLE','provider_unavailable'],['SCHEMA_DRIFT','schema_drift'],['NOT_APPROVED','error']]) {
+    const failure=inspectResponse(JSON.stringify({result:{isError:true,structuredContent:{recovery},content:[{text:code+': private'}]}}),op,200);
+    assert.equal(failure.category,category);
+    store.record('mcp',op.operation,facts,failure.category,now);
+  }
+  const report=store.report(1,now);
+  assert.equal(report.toolActivity[0].ok,1);
+  assert.equal(report.toolActivity[0].failed,4);
+  db.close();
+});

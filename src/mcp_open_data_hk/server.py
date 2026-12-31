@@ -336,7 +336,7 @@ def create_server(service=None):
     from .tools import register_data_tools
 
     server = FastMCP("mcp.hk")
-    server.add_middleware(PublicToolContracts())
+    server.add_middleware(PublicToolContracts(service))
     for fn in [
         list_datasets,
         get_dataset_details,

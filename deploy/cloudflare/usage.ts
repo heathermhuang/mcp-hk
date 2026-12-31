@@ -156,7 +156,14 @@ const errorOutcomes: Record<string, string> = {
   RECORD_PATH_REQUIRED:'selection_required', SHEET_REQUIRED:'selection_required', LAYER_REQUIRED:'selection_required',
   STOP_SELECTION_REQUIRED:'selection_required', SOURCE_TIMEOUT:'provider_timeout', SOURCE_UNAVAILABLE:'provider_unavailable',
   ACCESS_RESTRICTED:'access_restricted', SOURCE_NOT_FOUND:'source_not_found', SOURCE_PARSE_ERROR:'provider_parse_error',
-  SERVICE_RECOVERING: 'service_recovering',
+  SERVICE_RECOVERING: 'service_recovering', PACK_UNAVAILABLE:'pack_unavailable',
+  CATALOGUE_ERROR:'catalogue_error', CATALOGUE_DEADLINE:'catalogue_deadline',
+  INVENTORY_NOT_LOADED:'inventory_not_loaded', NON_RECORD_REPRESENTATION:'non_record',
+  UNSUPPORTED_FORMAT:'unsupported_format', UNSUPPORTED_API:'unsupported_api',
+  SOURCE_API_ERROR:'provider_api_error', SOURCE_RESPONSE_ERROR:'provider_response_error',
+  SOURCE_BUDGET_EXHAUSTED:'provider_budget', INCOMPLETE_SOURCE:'incomplete_source',
+  SOURCE_TIMESTAMP_MISSING:'timestamp_missing', SOURCE_REUSE_REVIEW_REQUIRED:'reuse_review',
+  QUERY_BUSY:'query_busy', QUERY_TIMEOUT:'query_timeout', STOP_NOT_FOUND:'stop_not_found',
 };
 
 function errorOutcome(error: ObjectValue, status: number, content?: unknown): string {
@@ -193,6 +200,9 @@ export function inspectResponse(raw: string, op: Operation, status: number) {
     }
   } catch { /* Bodies are neither persisted nor logged. */ }
   if (status >= 400 || payload.error) return {op,outcome:status === 429 ? 'rate_limited' : 'error',items:0,category:errorOutcome(object(payload.error),status)};
+  if (['search_datasets','get_dataset_details'].includes(op.operation) && object(payload.recovery).source === 'DATA.GOV.HK') {
+    return {op,outcome:'ok',items:Array.isArray(payload.results) ? payload.results.length : 1,category:'catalogue_snapshot'};
+  }
   const resolved = object(payload.resource);
   const sourceId = Array.isArray(payload.provenance) ? object(payload.provenance[0]).sourceId : '';
   const pack = ['addresses','restaurants','population','platehk','seehouse','catalogue'].includes(String(sourceId)) ? String(sourceId) : '';

@@ -1,7 +1,7 @@
 """Bounded live checks of public HTTP/MCP arrival semantics and freshness.
 
 Example: python scripts/verify_transport.py --base-url https://mcp.hk --mcp
-No credentials. Receipts contain public provider data only. No automatic retries.
+Operator checkouts automatically label MCP calls. Receipts contain public provider data only. No automatic retries.
 """
 
 import argparse
@@ -74,6 +74,10 @@ def read(url, body=None, mcp=False):
     if body is not None:
         args += ["-H", "Content-Type: application/json", "--data-binary", "@-"]
     if mcp:
+        from usage_test_header import test_headers
+
+        for key, value in test_headers(url).items():
+            args += ["-H", f"{key}: {value}"]
         args += ["-H", "Accept: application/json, text/event-stream"]
     result = subprocess.run(
         args,
