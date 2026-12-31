@@ -71,3 +71,11 @@ def test_daily_hold_is_deferred_without_a_long_blocking_wait(tmp_path):
     admission.observe(429, {"Retry-After": "86400"})
     with pytest.raises(ValueError, match="QUOTA_DEFERRED"):
         admission.before()
+
+
+def test_company_verifier_self_excludes_mcp_calls_without_an_operator_key(tmp_path):
+    verifier = PublicVerifier(tmp_path / "responses")
+    try:
+        assert verifier.headers["X-Mcp-Usage-Exclude"] == "company-verification"
+    finally:
+        verifier.client.close()

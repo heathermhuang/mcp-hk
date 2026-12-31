@@ -21,6 +21,7 @@
   // Private configuration files only. Do not put an ID in a CLI command,
   // URL, analytics event, page text or persistent browser storage.
   const repeat = $('#mhk-repeat');
+  const setupIds = new Map();
   function canOfferReporting() {
     if (state.screen !== 'connect' || !['codex','cursor'].includes(clientKind)
         || !window.isSecureContext || !window.crypto?.randomUUID || !navigator.clipboard?.writeText
@@ -34,6 +35,7 @@
   function refreshReporting(){
     if(!repeat)return;
     repeat.hidden=!canOfferReporting();
+    if (repeat.hidden) setupIds.clear();
     if (repeat.hidden || repeat.dataset.reportingClient!==clientKind) {
       repeat.open=false;
       $('#mhk-repeat-status').textContent='';
@@ -44,12 +46,13 @@
     if(!repeat?.open || !canOfferReporting())return refreshReporting();
     const status=$('#mhk-repeat-status');
     try {
-      const id=crypto.randomUUID();
+      const id=setupIds.get(clientKind) || crypto.randomUUID();
+      setupIds.set(clientKind,id);
       let config=$('#mhk-install').textContent;
-      if(clientKind==='codex') config+='\nhttp_headers = { "X-Mcp-Usage-Installation" = "'+id+'" }';
+      if(clientKind==='codex') config+='\nhttp_headers = { "X-Mcp-Usage-Installation" = "'+id+'", "X-Mcp-Usage-External" = "declared" }';
       else {
         const parsed=JSON.parse(config);
-        parsed.mcpServers['mcp.hk'].headers={'X-Mcp-Usage-Installation':id};
+        parsed.mcpServers['mcp.hk'].headers={'X-Mcp-Usage-Installation':id,'X-Mcp-Usage-External':'declared'};
         config=JSON.stringify(parsed,null,2);
       }
       await navigator.clipboard.writeText(config);

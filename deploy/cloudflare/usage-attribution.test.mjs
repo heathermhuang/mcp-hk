@@ -21,7 +21,7 @@ function sqlite() {
   const db = new DatabaseSync(':memory:');
   const sql = {exec(query, ...bindings) {
     const statement = db.prepare(query);
-    if (!query.startsWith('SELECT')) return statement.run(...bindings);
+    if (!query.trimStart().startsWith('SELECT')) return statement.run(...bindings);
     return {toArray: () => statement.all(...bindings), one: () => statement.get(...bindings)};
   }};
   return {db, store: new AttributionStore(sql)};
@@ -39,12 +39,14 @@ test('registered tool names map exactly and arbitrary labels stay unclassified',
 
 test('test attribution requires a fresh signature, and opt-out suppresses identity', async () => {
   const headers = {'X-Mcp-Usage-Test':marker(now), 'X-Mcp-Usage-Installation':installationId, 'User-Agent':'codex-cli'};
-  assert.deepEqual(await requestAttribution(request(headers),secret,now),
+  const {excludedHash,...testFacts}=await requestAttribution(request(headers),secret,now);
+  assert.match(excludedHash,/^[a-f0-9]{64}$/);
+  assert.deepEqual(testFacts,
     {traffic:'operator_test',client:'codex',evidence:'user_agent',installation:null});
   const expired = await requestAttribution(request({...headers,'X-Mcp-Usage-Test':marker(now-301_000)}),secret,now);
   assert.equal(expired.traffic,'unmarked');
-  assert.match(expired.installation,/^[a-f0-9]{64}$/);
-  assert.notEqual(expired.installation,installationId);
+  assert.equal(expired.installation,null);
+  assert.equal(expired.excludedHash,excludedHash);
   assert.equal((await requestAttribution(request(headers),'wrong secret',now)).traffic,'unmarked');
   for (const privacy of [{DNT:'1'},{'Sec-GPC':'1'},{Cookie:'__Host-mhk_analytics=off'},{'X-Mcp-Analytics-Opt-Out':'1'}]) {
     const optOut = await requestAttribution(request({...headers,'X-Mcp-Usage-Test':'1',...privacy}),secret,now);
@@ -114,7 +116,9 @@ test('managed agent label is purpose-bound and ordinary Codex requests remain un
   const managed = createHmac('sha256', secret).update('mcp.hk:internal-agent:v1:managed').digest('hex');
   const headers = {'User-Agent':'Codex','X-Mcp-Usage-Installation':installationId};
   const marked = {...headers,'X-Mcp-Usage-Internal':managed};
-  assert.deepEqual(await requestAttribution(request(marked), secret, now),
+  const {excludedHash,...internalFacts}=await requestAttribution(request(marked),secret,now);
+  assert.match(excludedHash,/^[a-f0-9]{64}$/);
+  assert.deepEqual(internalFacts,
     {traffic:'internal_agent', client:'codex', evidence:'user_agent', installation:null});
   assert.equal((await requestAttribution(request({...marked,DNT:'1'}),secret,now)).client,'unknown');
   for (const value of ['',marker(now).split('.')[1],'bad']) {
@@ -140,5 +144,61 @@ test('snapshot recovery is measurable and does not silently convert failures to 
   const report=store.report(1,now);
   assert.equal(report.toolActivity[0].ok,1);
   assert.equal(report.toolActivity[0].failed,4);
+  db.close();
+});
+
+test('calendar adoption counts successful days, cross-week retention and explicit evidence only', async () => {
+  const {db,store}=sqlite();
+  const monday=Date.UTC(2027,0,18);
+  const stamp=uid=>createHmac('sha256',secret).update('mcp.hk:external:v1:'+uid).digest('hex');
+  const facts=(uid,external,headers={})=>requestAttribution(request({'X-Mcp-Usage-Installation':uid,'X-Mcp-Usage-External':external,...headers}),secret,monday);
+  const verified=await facts(installationId,stamp(installationId));
+  const declared=await facts(randomUUID(),'declared');
+  const second=randomUUID(), once=await facts(second,stamp(second));
+  const call=(f,delta,result='ok',tool='hk_district_statistics')=>store.record('mcp',tool,f,result,monday+delta*day);
+  store.adoption(monday-24*day);
+  call(verified,-10); call(verified,-7);call(verified,-7);call(verified,-1,'catalogue_snapshot');
+  call(once,-2);call(once,-2);call(once,-1,'invalid_query');
+  call(declared,-3);call(declared,-1);call(declared,-1,'empty_result');
+  call(verified,0);call(verified,1);
+  call(await facts(randomUUID(),stamp(installationId)),-4);
+  call(await facts(randomUUID(),'declared',{'Sec-GPC':'1'}),-4);
+  call(await facts(randomUUID(),'declared',{'X-Mcp-Usage-Exclude':'verification'}),-5);
+  call(await facts(randomUUID(),'declared',{'X-Mcp-Usage-Test':marker(monday)}),-5);
+  call(await requestAttribution(request({'User-Agent':'Codex'}),secret),-5);
+  call(await facts(randomUUID(),'declared'),-5,'ok','unclassified_tool');
+  store.record('http','property_building',once,'ok',monday-day);
+  const report=store.adoption(monday+day);
+  assert.equal(report.latest.complete,true);
+  assert.equal(report.latest.start,'2027-01-11');
+  assert.equal(report.latest.through,'2027-01-17');
+  assert.deepEqual(report.latest.verified,{active:2,repeat:1,retained:1,attempts:6,successful:5,failures:1});
+  assert.deepEqual(report.latest.declared,{active:1,repeat:1,retained:0,attempts:3,successful:2,failures:0});
+  assert.equal(report.latest.privacyOptOut,1);
+  assert.equal(report.latest.excluded,2);
+  assert.equal(report.latest.unattributed,2);
+  assert.equal(report.previous.verified.active,1);
+  assert.equal(report.current.verified.repeat,1);
+  assert.equal(report.current.complete,false);
+  assert.doesNotMatch(JSON.stringify(report),new RegExp(installationId+'|'+secret+'|'+verified.installation));
+  db.close();
+});
+
+test('internal overlap and stale markers suppress linked history, missing weeks stay unknown',async()=>{
+  const {db,store}=sqlite(), monday=Date.UTC(2027,0,18);
+  const fields={'X-Mcp-Usage-Installation':installationId,'X-Mcp-Usage-External':'declared'};
+  const plain=await requestAttribution(request(fields),secret,monday);
+  store.record('mcp','hk_district_statistics',plain,'ok',monday-day);
+  const first=store.adoption(monday);
+  assert.equal(first.previous.verified,null);
+  assert.equal(first.latest.complete,false);
+  assert.equal(first.latest.declared.active,1);
+  assert.equal(first.latest.declared.retained,null);
+  const mixed=await requestAttribution(request({...fields,'X-Mcp-Usage-Internal':'expired'}),secret,monday);
+  assert.equal(mixed.installation,null);
+  store.record('mcp','hk_district_statistics',mixed,'ok',monday);
+  assert.equal(store.adoption(monday).latest.declared.active,0);
+  store.cleanup(monday+31*day);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM adoption_days').get().n,0);
   db.close();
 });

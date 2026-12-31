@@ -117,6 +117,23 @@ export class McpContainer extends Container<Env> {
     return this.attribution ??= new AttributionStore(this.ctx.storage.sql);
   }
 
+  adoptionReport() {
+    const report = this.attributionStore().adoption();
+    const reconcile = (week: typeof report.latest) => {
+      const day = (date: string) => Date.parse(date) / 86_400_000;
+      const rows = this.ctx.storage.sql.exec<{operation:string;n:number}>(
+        "SELECT operation,SUM(requests) n FROM usage_daily WHERE protocol='mcp' AND day BETWEEN ? AND ? GROUP BY operation",
+        day(week.start), day(week.through));
+      let total=0;
+      for (const row of rows) if (isTrackedTool(row.operation)) total+=row.n;
+      const observedDays = this.ctx.storage.sql.exec<{n:number}>(
+        "SELECT COUNT(DISTINCT day) n FROM usage_daily WHERE protocol='mcp' AND day BETWEEN ? AND ?",
+        day(week.start), day(week.through)).one().n;
+      return {...week,observedDays,attributionGap:total-week.registered};
+    };
+    return {...report,previous:reconcile(report.previous),latest:reconcile(report.latest),current:reconcile(report.current)};
+  }
+
   attributionReport(days: number) {
     const now = Date.now();
     return {...this.attributionStore().report(days,now), mcpTraffic:new UsageStore(this.ctx.storage.sql).mcpTraffic(days,now)};
@@ -250,7 +267,7 @@ export class McpContainer extends Container<Env> {
     // Repeat the boundary at the data-controller hop, retaining only the identity
     // already replaced by the trusted edge Worker for quota accounting.
     const headers = dataRequestHeaders(request,request.headers.get('x-mcp-client-ip')||'unknown');
-    for (const header of ['x-mcp-usage-internal','x-mcp-usage-test','x-mcp-usage-client','x-mcp-usage-installation','x-mcp-analytics-opt-out']) headers.delete(header);
+    for (const header of ['x-mcp-usage-exclude','x-mcp-usage-external','x-mcp-usage-internal','x-mcp-usage-test','x-mcp-usage-client','x-mcp-usage-installation','x-mcp-analytics-opt-out']) headers.delete(header);
     headers.set('x-mcp-edge-token', this.env.OPS_TOKEN);
     headers.set('x-mcp-racing-budget',JSON.stringify(new RacingAdmission(this.ctx.storage.sql).report()));
     const forwarded = new Request(request.url, {method: request.method, headers, body: body ?? request.body, redirect:'manual'});
@@ -463,6 +480,7 @@ export default {
       if (url.pathname === '/__ops/restart' && request.method === 'POST') return Response.json(await env.APP.get(env.APP.idFromName('production')).restartFromCheckpoint(request.headers.get('x-snapshot-sha256') || ''));
       if (url.pathname === '/__ops/diagnostics') return Response.json(await env.APP.get(env.APP.idFromName('production')).operationDiagnostics());
       if (url.pathname === '/__ops/usage' && request.method === 'GET') return Response.json(await env.APP.get(env.APP.idFromName('production')).usageReport(Number(url.searchParams.get('days') || 7)),{headers:{'Cache-Control':'no-store'}});
+      if (url.pathname === '/__ops/adoption' && request.method === 'GET') return Response.json(await env.APP.get(env.APP.idFromName('production')).adoptionReport(),{headers:{'Cache-Control':'no-store'}});
       if (url.pathname === '/__ops/analytics' && request.method === 'GET') return Response.json(await env.APP.get(env.APP.idFromName('production')).attributionReport(Number(url.searchParams.get('days') || 7)),{headers:{'Cache-Control':'no-store'}});
       if (url.pathname === '/__ops/status') return Response.json(await env.APP.get(env.APP.idFromName('production')).operationsStatus());
       return new Response('Not found', {status: 404});

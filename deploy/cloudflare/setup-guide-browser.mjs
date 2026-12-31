@@ -52,8 +52,11 @@ try{
         assert.ok(await page.evaluate(()=>{
           const field='X-Mcp-Usage-Installation', text=window.copied || '';
           const id=text.match(/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/)?.[0];
-          return id && text.includes(field) && ![location.href,document.body.textContent,JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(v=>v.includes(id));
+          return id && text.includes('X-Mcp-Usage-External') && text.includes('declared') && text.includes(field) && ![location.href,document.body.textContent,JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(v=>v.includes(id));
         }));
+        await page.evaluate(()=>{window.firstSettings=window.copied;});
+        await page.locator('#mhk-repeat-copy').click();
+        assert.ok(await page.evaluate(()=>window.firstSettings===window.copied));
         await page.evaluate(()=>{localStorage.setItem('mhk-analytics-choice',JSON.stringify({version:1,allowed:false}));window.dispatchEvent(new Event('storage'));});
         assert.equal(await optional.isVisible(),false);
         await page.evaluate(()=>localStorage.removeItem('mhk-analytics-choice'));
